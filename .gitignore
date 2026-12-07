@@ -1,0 +1,28 @@
+# iOS / macOS
+build/
+DerivedData/
+*.ipa
+*.sha256
+*.xcarchive
+*.dSYM
+TGhost.xcodeproj/
+TGhost/Resources/Info.plist
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+project.xcworkspace/
+
+# Secrets
+poc/config_local.py
+session/
+*.session
+*.session-journal
+
+# Python
+poc/.venv/
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,111 @@
+name: Build TGhost
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Unsigned IPA (TDLib)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcode-select -p
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache SPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+          key: spm-tdlib-${{ hashFiles('ios/project.yml') }}
+          restore-keys: spm-tdlib-
+
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve packages
+        working-directory: ios
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project TGhost.xcodeproj \
+            -scheme TGhost \
+            -clonedSourcePackagesDirPath build/SourcePackages
+
+      - name: Build for device (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project TGhost.xcodeproj \
+            -scheme TGhost \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package TGhost-unsigned.ipa
+        working-directory: ios
+        run: bash scripts/package-ipa.sh
+
+      - name: Verify bundle
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/TGhost.app"
+          {
+            echo "### Info.plist"
+            plutil -p "$APP/Info.plist" | head -25
+            echo "### Architecture"
+            lipo -info "$APP/TGhost"
+            echo "### Frameworks"
+            ls "$APP/Frameworks" || true
+            echo "### SHA-256"
+            shasum -a 256 build/ipa/TGhost-unsigned.ipa
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TGhost-unsigned-ipa
+          path: |
+            ios/build/ipa/TGhost-unsigned.ipa
+            ios/build/ipa/TGhost-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release
+    needs: build-ipa
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TGhost-unsigned-ipa
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/TGhost-unsigned.ipa
+            dist/TGhost-unsigned.ipa.sha256
+          generate_release_notes: true
