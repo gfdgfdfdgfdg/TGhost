@@ -10,70 +10,113 @@ struct LoginView: View {
     let mode: Mode
 
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var ghost = GhostSettings.shared
     @State private var input = ""
     @FocusState private var focused: Bool
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
+            VStack(alignment: .leading, spacing: 24) {
 
-                VStack(alignment: .leading, spacing: 8) {
+                brandRow
+
+                VStack(alignment: .leading, spacing: 10) {
                     Text(title)
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(Palette.softWhite)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(LinearGradient.silver)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(subtitle)
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.silver)
                         .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(3)
                 }
 
-                field
+                stepIndicator
 
-                Button(action: submit) {
-                    HStack {
-                        Text(buttonTitle)
-                            .font(.system(size: 15, weight: .semibold))
-                        Spacer()
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 13, weight: .bold))
-                    }
-                    .foregroundStyle(Palette.obsidian)
-                    .padding(.horizontal, 20)
-                    .frame(height: 52)
-                    .background(Capsule().fill(Palette.emerald))
+                VStack(spacing: 14) {
+                    field
+                    FilledButton(
+                        title: buttonTitle,
+                        icon: mode == .phone ? Lucide.arrowUp : Lucide.check,
+                        enabled: canSubmit,
+                        action: submit
+                    )
                 }
-                .buttonStyle(PrimaryAction())
-                .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
-                .opacity(input.trimmingCharacters(in: .whitespaces).isEmpty ? 0.5 : 1)
 
                 if let error = model.errorText {
-                    Text(error)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(hex: "FF7A7A"))
+                    HStack(alignment: .top, spacing: 8) {
+                        AppIcon(icon: Lucide.info, size: 14, color: Palette.danger, lineWidth: 1.8)
+                            .padding(.top, 1)
+                        Text(error)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Palette.danger.opacity(0.08))
+                    )
+                    .transition(.opacity)
                 }
 
-                ghostNote
+
+
+                Text("GHOSTGRAM — сторонний клиент. Не связан с Telegram. Вход выполняется на твоём устройстве, пароль не сохраняется.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.silver.opacity(0.6))
+                    .lineSpacing(3)
+                    .padding(.top, 2)
             }
-            .padding(.horizontal, 26)
-            .padding(.top, 44)
-            .padding(.bottom, 40)
+            .padding(.horizontal, 24)
+            .padding(.top, 30)
+            .padding(.bottom, 48)
         }
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { focused = true }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { focused = true }
+        }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "eye.slash.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Palette.emerald)
-            Text("TGHOST")
-                .font(.system(size: 12, weight: .bold))
-                .tracking(6)
-                .foregroundStyle(Palette.softWhite)
+    // MARK: Компоненты
+
+    private var brandRow: some View {
+        HStack(spacing: 12) {
+            GhostMark(size: 42, active: ghost.masterEnabled)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("GHOSTGRAM")
+                    .font(.system(size: 13, weight: .heavy))
+                    .tracking(5)
+                    .foregroundStyle(Palette.softWhite)
+                Text("private client")
+                    .font(.system(size: 9, weight: .medium))
+                    .tracking(2)
+                    .foregroundStyle(Palette.silver)
+            }
             Spacer()
-            GhostBadge(active: model.ghostMode)
+
+        }
+    }
+
+    private var stepIndicator: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3) { index in
+                Capsule()
+                    .fill(index <= step ? Palette.emerald : Color.white.opacity(0.10))
+                    .frame(height: index == step ? 4 : 2)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mode)
+    }
+
+    private var step: Int {
+        switch mode {
+        case .phone: return 0
+        case .code: return 1
+        case .password: return 2
         }
     }
 
@@ -88,11 +131,11 @@ struct LoginView: View {
     private var subtitle: String {
         switch mode {
         case .phone:
-            return "Номер используется только для входа в твой аккаунт. Клиент сторонний, не связан с Telegram."
+            return "Введи номер, на который зарегистрирован аккаунт. Код придёт в Telegram или по SMS."
         case .code:
-            return "Код пришёл в приложение Telegram или SMS. Введи его здесь."
+            return "Введите код, полученный от Telegram. Он действует несколько минут, никому его не передавай."
         case .password:
-            return "Включена двухэтапная аутентификация. Введи пароль, он не сохраняется."
+            return "Включена двухэтапная аутентификация. Пароль передаётся TDLib для проверки Telegram и не сохраняется приложением."
         }
     }
 
@@ -104,59 +147,51 @@ struct LoginView: View {
         }
     }
 
+    private var canSubmit: Bool {
+        mode == .password ? !input.isEmpty : input.trimmingCharacters(in: .whitespaces).count >= 4
+    }
+
     private var field: some View {
         Group {
             if mode == .password {
-                SecureField("Пароль", text: $input)
+                SecureField("", text: $input, prompt: Text("Пароль").foregroundStyle(Palette.silver.opacity(0.7)))
             } else {
-                TextField(mode == .phone ? "+7 999 000-00-00" : "12345", text: $input)
-                    .keyboardType(mode == .phone ? .phonePad : .numberPad)
-                    .textContentType(mode == .phone ? .telephoneNumber : .oneTimeCode)
+                TextField(
+                    "",
+                    text: $input,
+                    prompt: Text(mode == .phone ? "+7 999 000-00-00" : "00000")
+                        .foregroundStyle(Palette.silver.opacity(0.7))
+                )
+                .keyboardType(mode == .phone ? .phonePad : .numberPad)
+                .textContentType(mode == .phone ? .telephoneNumber : .oneTimeCode)
             }
         }
         .focused($focused)
-        .font(.system(size: 17, weight: .medium))
+        .font(.system(size: mode == .code ? 28 : 18, weight: .semibold, design: .rounded))
+        .tracking(mode == .code ? 8 : 0)
         .foregroundStyle(Palette.softWhite)
-        .padding(.horizontal, 18)
-        .frame(height: 54)
+        .padding(.horizontal, 20)
+        .frame(height: 62)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color.white.opacity(0.05))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    focused ? Palette.emerald.opacity(0.5) : Color.white.opacity(0.10),
+                    lineWidth: focused ? 1.2 : 0.8
+                )
         )
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .submitLabel(.go)
         .onSubmit(submit)
-    }
-
-    private var ghostNote: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Ghost-режим включён", systemImage: "eye.slash")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Palette.emerald)
-            Text("Просмотр без отметки «прочитано», статус «был(а) недавно». Устройство в активных сессиях: \(model.deviceModel) / \(model.systemVersion).")
-                .font(.system(size: 11))
-                .foregroundStyle(Palette.silver)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Palette.graphite)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Palette.emerald.opacity(0.22), lineWidth: 0.8)
-        )
-        .padding(.top, 6)
+        .animation(.easeInOut(duration: 0.2), value: focused)
     }
 
     private func submit() {
+        Haptics.soft()
         switch mode {
         case .phone:
             model.requestCode(phone: input)

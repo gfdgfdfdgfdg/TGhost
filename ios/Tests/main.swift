@@ -1,0 +1,28 @@
+import Foundation
+
+func check(_ condition: @autoclosure () -> Bool, _ label: String) {
+    guard condition() else { fatalError("FAIL: " + label) }
+    print("PASS: " + label)
+}
+let json = try JSONSerialization.jsonObject(with: Data(#"{"order":"9223372036854775807","id":9007199254740991,"ids":["-100123",42]}"#.utf8)) as! [String: Any]
+check(json.int64("order") == Int64.max, "TDLib string int64 retains precision")
+check(json.int64("id") == 9007199254740991, "int53 retains precision")
+check(json.int64Array("ids") == [-100123, 42], "mixed numeric and string IDs")
+let user = UserProfile.from(["id": 5, "first_name": "Test", "usernames": ["active_usernames": ["test_user"]], "profile_photo": ["small": ["id": 91]]])
+check(user.username == "test_user", "active username")
+check(user.photoFileId == 91, "profile small is file, not photoSize")
+var message: [String: Any] = ["id": 1048576, "chat_id": 7, "date": 1, "is_outgoing": true, "sending_state": ["@type": "messageSendingStatePending"], "content": ["@type": "messageText", "text": ["text": "hello"]]]
+let pending = MessageItem.from(message)!
+check(pending.isPending && !pending.sendFailed, "pending delivery state")
+check(!pending.canSave, "protected content defaults to non-exportable")
+message["sending_state"] = ["@type": "messageSendingStateFailed"]
+message["can_be_saved"] = true
+let failed = MessageItem.from(message)!
+check(failed.sendFailed && !failed.isPending && failed.canSave, "failed delivery state")
+message["content"] = ["@type": "messagePhoto", "photo": ["sizes": [["width": 320, "height": 200, "photo": ["id": 12]]]]]
+let photo = MessageItem.from(message)!
+check(photo.photoFileId == 12 && photo.photoWidth == 320, "message photo uses photoSize.photo")
+check(MessageItem.from([:]) == nil, "missing message ID rejected")
+let session = TelegramSession(["id": "9223372036854775806", "is_current": true])
+check(session.id == Int64.max - 1 && session.isCurrent, "session ID retains precision")
+print("Protocol model tests complete")

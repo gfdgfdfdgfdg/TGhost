@@ -1,0 +1,17 @@
+# Known issues
+
+- This patch has not yet been compiled or run on iPhone; CI results must update this document.
+- Not a full Telegram client: major media formats, reactions, editing, forwarding, folders, stories, profiles, calls, notifications and privacy API controls remain incomplete.
+- Multiple-account architecture is absent in this checkout despite the initial brief. Preserve existing database before any migration.
+- TDEngine lifecycle/receive thread needs a shared multi-client dispatcher and synchronization audit.
+- Message permissions should use getMessageProperties, not outgoing-only assumptions. Server currently enforces deletion permissions; UI needs precise availability.
+- No request timeouts; loading controls can wait if TDLib never responds.
+- History no longer discards freshly paginated older messages, but needs a bounded bidirectional window; current in-memory growth is unbounded.
+- File owner registry handles one message per file; shared media files and avatar replacement need stronger cache ownership.
+- Photo conversion/cache loading still occurs on main actor and can cause large-image memory spikes.
+- Local drafts are not persisted; message sending while switching tabs requires device regression testing.
+- TDLib database encryption key remains empty to preserve session compatibility; Keychain-backed migration is not implemented.
+- Legacy plaintext archive file is retained but no longer populated or loaded at startup; explicit user deletion is available.
+- Existing tracked API configuration retained per user's explicit instruction; no new credential values may appear in reports.
+- Licensing notices need a complete bundled review before distribution. Lucide source declares ISC; verify upstream notice and include it.
+- No screenshots, accessibility audit, 60/120Hz measurements, simulator or physical-device tests yet.

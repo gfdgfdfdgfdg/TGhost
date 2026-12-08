@@ -3,7 +3,7 @@ name: Build TGhost
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "ghostgram/**"]
     tags: ["v*"]
 
 permissions:
@@ -22,6 +22,10 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcode-select -p
+
+      - name: Protocol model tests
+        working-directory: ios
+        run: bash scripts/test-models.sh
 
       - name: Install XcodeGen
         run: brew install xcodegen

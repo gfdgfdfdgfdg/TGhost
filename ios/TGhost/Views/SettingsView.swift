@@ -2,73 +2,65 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var preferences = GhostSettings.shared
     @State private var confirmLogout = false
-
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Toggle(isOn: $model.ghostMode) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Ghost-режим")
-                            Text("Читать без отметки «прочитано»")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.silver)
-                        }
-                    }
-                    .tint(Palette.emerald)
-
-                    Toggle(isOn: $model.hideOnline) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Скрывать онлайн")
-                            Text("Статус «был(а) недавно» вместо зелёной точки")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.silver)
-                        }
-                    }
-                    .tint(Palette.emerald)
-                } header: {
-                    Text("Приватность")
+                Section("Мой аккаунт") {
+                    LabeledContent("Имя", value: model.profile.displayName)
+                    if !model.profile.username.isEmpty { LabeledContent("Username", value: "@" + model.profile.username) }
+                    NavigationLink("Активные сессии") { SessionsView() }
                 }
-                .onChange(of: model.ghostMode) { _, _ in model.applyGhostSettings() }
-                .onChange(of: model.hideOnline) { _, _ in model.applyGhostSettings() }
-
-                Section("Подключение") {
-                    LabeledContent("Устройство", value: "\(model.deviceModel) / \(model.systemVersion)")
+                Section("Данные") {
+                    Toggle("Загружать фотографии автоматически", isOn: $preferences.autoDownloadMedia)
+                }
+                Section("Диагностика") {
                     LabeledContent("Клиент", value: model.appVersion)
-                    LabeledContent("Аккаунт", value: model.myName.isEmpty ? "—" : model.myName)
-                    LabeledContent("Протокол", value: "TDLib · JSON")
+                    LabeledContent("Подключение", value: model.connectionText)
+                    LabeledContent("iOS", value: model.systemVersion)
+                    LabeledContent("TDLib (зависимость)", value: "1.8.71-96f502d3")
+                    LabeledContent("Сборка", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
+                    Text("Экспериментальная версия. Мультиаккаунтность, звонки, Stories и push-уведомления пока не реализованы в этой рабочей копии.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-
                 Section {
-                    Button(role: .destructive) {
-                        confirmLogout = true
-                    } label: {
-                        Text("Выйти из аккаунта")
-                    }
+                    Button("Выйти из аккаунта", role: .destructive) { confirmLogout = true }
                 } footer: {
-                    Text("TGhost — сторонний клиент. Не связан с Telegram. Учётные данные не передаются третьим лицам.")
-                        .font(.system(size: 11))
+                    Text("GHOSTGRAM — независимый клиент, использующий Telegram API. Не является официальным приложением Telegram.")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Palette.obsidian)
             .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Готово") { dismiss() }
-                }
-            }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmLogout, titleVisibility: .visible) {
-                Button("Выйти", role: .destructive) {
-                    model.logout()
-                    dismiss()
-                }
-                Button("Отмена", role: .cancel) {}
+                Button("Выйти", role: .destructive) { model.logout() }
             }
         }
-        .preferredColorScheme(.dark)
+    }
+}
+
+struct SessionsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var terminating: TelegramSession?
+    var body: some View {
+        List(model.sessions) { session in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(session.device).font(.headline)
+                Text(session.application).font(.subheadline)
+                if session.isCurrent { Text("Текущая сессия").foregroundStyle(Palette.emerald) }
+                Text(session.lastActive, style: .relative).font(.caption).foregroundStyle(.secondary)
+                if !session.isCurrent {
+                    Button("Завершить сессию", role: .destructive) { terminating = session }
+                }
+            }
+        }
+        .overlay { if !model.sessionsLoaded { ProgressView() } }
+        .navigationTitle("Активные сессии")
+        .task { model.loadSessions() }
+        .refreshable { model.loadSessions() }
+        .confirmationDialog("Завершить выбранную сессию?", isPresented: Binding(get: { terminating != nil }, set: { if !$0 { terminating = nil } }), titleVisibility: .visible) {
+            if let session = terminating {
+                Button("Завершить", role: .destructive) { model.terminateSession(session.id); terminating = nil }
+            }
+        }
     }
 }

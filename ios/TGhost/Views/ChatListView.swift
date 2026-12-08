@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ChatListView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showSettings = false
+    @State private var query = ""
     @State private var path: [ChatSummary] = []
 
     var body: some View {
@@ -16,35 +16,21 @@ struct ChatListView: View {
                     chatList
                 }
             }
-            .navigationTitle("TGhost")
+            .navigationTitle("GHOSTGRAM")
+            .searchable(text: $query, prompt: "Поиск чатов")
+            .onChange(of: query) { _, value in model.search(value) }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    GhostBadge(active: model.ghostMode)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .foregroundStyle(Palette.softWhite)
-                    }
-                    .accessibilityIdentifier("settings.open")
-                }
-            }
             .navigationDestination(for: ChatSummary.self) { chat in
                 ChatView(chat: chat)
             }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-        }
+
     }
 
     private var chatList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(model.chats) { chat in
+                ForEach(query.isEmpty ? model.chats : model.searchResults) { chat in
                     NavigationLink(value: chat) {
                         ChatRow(chat: chat)
                     }
@@ -62,14 +48,18 @@ struct ChatListView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .tint(Palette.emerald)
-            Text("Загружаем чаты…")
-                .font(.system(size: 12))
-                .foregroundStyle(Palette.silver)
+        Group {
+            if model.chatsLoaded {
+                ContentUnavailableView("Нет чатов", systemImage: "bubble.left", description: Text("Откройте переписку через вкладку Контакты."))
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView("Загрузка чатов…")
+                    Button("Повторить") { model.loadChats() }
+                }
+            }
         }
     }
+
 }
 
 struct ChatRow: View {
@@ -77,15 +67,7 @@ struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(Palette.graphite)
-                Text(initials)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Palette.emerald)
-            }
-            .frame(width: 46, height: 46)
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8))
+            Avatar(title: chat.title, seed: chat.id, photoPath: chat.photoPath, size: 48)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(chat.title)

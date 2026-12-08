@@ -33,9 +33,9 @@ targets:
     info:
       path: TGhost/Resources/Info.plist
       properties:
-        CFBundleDisplayName: TGhost
-        CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "1"
+        CFBundleDisplayName: GHOSTGRAM
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "2"
         UIUserInterfaceStyle: Dark
         UILaunchScreen:
           UIColorName: LaunchBackground

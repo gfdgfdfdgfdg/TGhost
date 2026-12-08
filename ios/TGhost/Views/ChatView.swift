@@ -1,60 +1,108 @@
 import SwiftUI
+import PhotosUI
 
 struct ChatView: View {
     let chat: ChatSummary
 
     @EnvironmentObject private var model: AppModel
     @State private var draft = ""
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var viewingPhoto: String?
+    @State private var deleting: MessageItem?
+    @State private var photoLoading = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var composerFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            ghostBanner
+            if let typing = model.typingText { Text(typing).font(.caption).foregroundStyle(.secondary) }
+            if let reply = model.replyTarget {
+                HStack {
+                    Text("Ответ: " + reply.preview).lineLimit(1).font(.caption)
+                    Spacer()
+                    Button("Отмена") { model.replyTarget = nil }
+                }.padding(.horizontal)
+            }
             transcript
             composer
         }
         .background(Palette.obsidian.ignoresSafeArea())
         .navigationTitle(chat.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Image(systemName: model.hideOnline ? "eye.slash" : "eye")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(model.hideOnline ? Palette.emerald : Palette.silver)
+        .onAppear { model.openChat(chat) }
+        .onDisappear { model.closeChat() }
+        .onChange(of: model.textSendReceipt) { _, receipt in
+            if let receipt, receipt.chatId == chat.id, receipt.text == draft { draft = "" }
+        }
+        .onChange(of: draft) { _, _ in model.userTyping() }
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            photoLoading = true
+            Task { @MainActor in
+                defer { photoLoading = false; selectedPhoto = nil }
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self),
+                          let image = UIImage(data: data),
+                          let jpeg = image.jpegData(compressionQuality: 0.85) else {
+                        model.errorText = "Не удалось прочитать фотографию"; return
+                    }
+                    guard model.currentChat?.id == chat.id else { return }
+                    model.sendPhoto(jpeg)
+                } catch { model.errorText = "Не удалось загрузить фотографию" }
             }
         }
-        .onAppear { model.open(chat) }
-        .onDisappear { model.closeChat() }
-    }
-
-    private var ghostBanner: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "eye.slash.fill")
-                .font(.system(size: 10))
-            Text(model.ghostMode ? "Прочитано не будет отмечено" : "Обычный режим чтения")
-                .font(.system(size: 10, weight: .medium))
-            Spacer()
+        .sheet(isPresented: Binding(get: { viewingPhoto != nil }, set: { if !$0 { viewingPhoto = nil } })) {
+            if let path = viewingPhoto {
+                NavigationStack {
+                    LocalImage(path: path, contentMode: .fit)
+                        .navigationTitle("Фото")
+                        .toolbar { Button("Готово") { viewingPhoto = nil } }
+                }
+            }
         }
-        .foregroundStyle(model.ghostMode ? Palette.emerald.opacity(0.9) : Palette.silver)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(Palette.graphite.opacity(0.9))
+        .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            if let item = deleting {
+                Button("Удалить у меня", role: .destructive) { model.deleteMessage(item, revoke: false); deleting = nil }
+                if item.isOutgoing {
+                    Button("Удалить для всех", role: .destructive) { model.deleteMessage(item, revoke: true); deleting = nil }
+                }
+            }
+        }
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 6) {
+                    if model.loadingHistory { ProgressView() }
+                    if model.hasMoreHistory {
+                        Button("Предыдущие сообщения") { model.loadOlderMessages() }
+                            .disabled(model.loadingHistory)
+                    }
                     ForEach(model.messages) { message in
                         MessageBubble(message: message)
                             .id(message.id)
+                            .onTapGesture {
+                                if let path = message.photoPath { viewingPhoto = path }
+                                else if message.photoFileId != nil { model.downloadPhoto(message) }
+                            }
+                            .contextMenu {
+                                Button("Ответить", systemImage: "arrowshape.turn.up.left") {
+                                    model.replyTarget = ReplyTarget(id: message.id, sender: message.senderName ?? chat.title, preview: message.text)
+                                    composerFocused = true
+                                }
+                                if message.canSave {
+                                    Button("Копировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+                                }
+                                Button("Удалить", systemImage: "trash", role: .destructive) { deleting = message }
+                            }
                     }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 14)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: model.messages.count) { _, _ in
+            .onChange(of: model.messages.last?.id) { _, _ in
                 scrollToBottom(proxy)
             }
             .onAppear {
@@ -67,6 +115,11 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(spacing: 10) {
+            PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                Image(systemName: "photo").frame(width: 44, height: 44)
+            }
+            .disabled(photoLoading || model.isSending)
+            .accessibilityLabel("Отправить фотографию")
             TextField("Сообщение", text: $draft, axis: .vertical)
                 .focused($composerFocused)
                 .lineLimit(1...5)
@@ -91,7 +144,7 @@ struct ChatView: View {
                     .background(Circle().fill(canSend ? Palette.emerald : Palette.titanium))
             }
             .disabled(!canSend)
-            .buttonStyle(PrimaryAction())
+            .buttonStyle(PressableStyle())
             .accessibilityIdentifier("chat.send")
         }
         .padding(.horizontal, 12)
@@ -100,17 +153,16 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !model.isSending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {
         model.sendMessage(draft)
-        draft = ""
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         guard let last = model.messages.last else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
             proxy.scrollTo(last.id, anchor: .bottom)
         }
     }
@@ -124,16 +176,25 @@ struct MessageBubble: View {
             if message.isOutgoing { Spacer(minLength: 50) }
 
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
-                Text(message.text.isEmpty ? "…" : message.text)
+                if let path = message.photoPath {
+                    LocalImage(path: path, contentMode: .fit).frame(maxWidth: 260, maxHeight: 300).clipShape(RoundedRectangle(cornerRadius: 12))
+                } else if message.kind == .photo {
+                    Label("Нажмите, чтобы загрузить фото", systemImage: "photo").font(.caption)
+                }
+                if let preview = message.replyPreview {
+                    Text("↪ " + preview).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                }
+                Text(message.text.isEmpty ? (message.kind == .photo ? "" : "Неподдерживаемое сообщение") : message.text)
                     .font(.system(size: 14))
                     .foregroundStyle(message.isOutgoing ? Palette.obsidian : Palette.softWhite)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 4) {
+                    if message.isEdited { Text("изм.").font(.caption2) }
                     Text(Self.time.string(from: message.date))
                         .font(.system(size: 9))
                     if message.isOutgoing {
-                        Image(systemName: "checkmark")
+                        Image(systemName: message.sendFailed ? "exclamationmark.circle" : message.isPending ? "clock" : message.isUnread ? "checkmark" : "checkmark.circle.fill")
                             .font(.system(size: 8, weight: .bold))
                     }
                 }

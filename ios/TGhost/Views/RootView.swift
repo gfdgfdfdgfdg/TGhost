@@ -5,76 +5,94 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            Palette.obsidian.ignoresSafeArea()
+            AppBackground()
 
-            switch model.stage {
-            case .booting:
-                SplashView()
-            case .waitPhone:
-                LoginView(mode: .phone)
-            case .waitCode:
-                LoginView(mode: .code)
-            case .waitPassword:
-                LoginView(mode: .password)
-            case .ready:
-                ChatListView()
-            case .failed(let message):
-                FailureView(message: message)
+            Group {
+                switch model.stage {
+                case .booting:
+                    SplashView()
+                case .waitPhone:
+                    LoginView(mode: .phone).id("phone")
+                case .waitCode:
+                    LoginView(mode: .code).id("code")
+                case .waitPassword:
+                    LoginView(mode: .password).id("password")
+                case .ready:
+                    MainTabsView()
+                case .failed(let message):
+                    FailureView(message: message)
+                }
             }
+            .transition(.opacity.combined(with: .scale(scale: 0.985)))
         }
         .preferredColorScheme(.dark)
         .tint(Palette.emerald)
+        .animation(.easeInOut(duration: 0.34), value: model.stage)
     }
 }
+
+// MARK: - Заставка
 
 struct SplashView: View {
     @State private var visible = false
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "eye.slash.fill")
-                .font(.system(size: 46, weight: .semibold))
-                .foregroundStyle(Palette.emerald)
-                .shadow(color: Palette.emerald.opacity(0.4), radius: 26)
-                .scaleEffect(visible ? 1 : 0.85)
+        VStack(spacing: 26) {
+            GhostMark(size: 116, active: true)
+                .scaleEffect(visible ? 1 : 0.82)
                 .opacity(visible ? 1 : 0)
 
-            Text("TGHOST")
-                .font(.system(size: 13, weight: .bold))
-                .tracking(8)
-                .foregroundStyle(Palette.softWhite)
+            VStack(spacing: 10) {
+                Text("GHOSTGRAM")
+                    .font(.system(size: 20, weight: .heavy))
+                    .tracking(10)
+                    .foregroundStyle(LinearGradient.silver)
 
-            Text("ghost client · unofficial")
-                .font(.system(size: 10))
-                .tracking(1.4)
-                .foregroundStyle(Palette.silver)
+                Text("независимый Telegram-клиент")
+                    .font(.system(size: 11, weight: .medium))
+                    .tracking(2.4)
+                    .foregroundStyle(Palette.silver.opacity(0.85))
+            }
+            .opacity(visible ? 1 : 0)
+            .offset(y: visible ? 0 : 8)
+
+            ProgressView()
+                .tint(Palette.emerald)
+                .scaleEffect(0.8)
+                .opacity(visible ? 1 : 0)
+                .padding(.top, 8)
         }
         .onAppear {
-            withAnimation(.easeOut(duration: 0.6)) { visible = true }
+            withAnimation(.spring(response: 0.8, dampingFraction: 0.8).delay(0.05)) {
+                visible = true
+            }
         }
     }
 }
 
+// MARK: - Ошибка
+
 struct FailureView: View {
     let message: String
-    @EnvironmentObject private var model: AppModel
     @State private var appeared = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 32))
-                .foregroundStyle(Palette.silver)
-            Text("Не удалось подключиться")
-                .font(.system(size: 17, weight: .semibold))
+        VStack(spacing: 16) {
+            GhostMark(size: 76, active: false)
+            Text("Соединение потеряно")
+                .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(Palette.softWhite)
             Text(message)
                 .font(.system(size: 12))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Palette.silver)
-                .padding(.horizontal, 34)
+                .padding(.horizontal, 40)
+            Text("Закрой приложение и открой заново.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Palette.emerald.opacity(0.8))
+                .padding(.top, 4)
         }
         .opacity(appeared ? 1 : 0)
-        .onAppear { withAnimation { appeared = true } }
+        .onAppear { withAnimation(.easeOut(duration: 0.4)) { appeared = true } }
     }
 }

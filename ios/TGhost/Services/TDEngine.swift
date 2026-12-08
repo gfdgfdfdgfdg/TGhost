@@ -39,7 +39,9 @@ final class TDEngine {
     }
 
     func send(_ payload: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+        var request = payload
+        if request["@extra"] == nil { request["@extra"] = "request:" + UUID().uuidString }
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
               let json = String(data: data, encoding: .utf8) else { return }
         let id = clientId
         sendQueue.async {
@@ -53,34 +55,5 @@ final class TDEngine {
         } else {
             onUpdate?(object)
         }
-    }
-}
-
-// MARK: - JSON helpers
-
-extension Dictionary where Key == String, Value == Any {
-    func dict(_ key: String) -> [String: Any]? { self[key] as? [String: Any] }
-
-    func string(_ key: String) -> String { self[key] as? String ?? "" }
-
-    func int64(_ key: String) -> Int64 {
-        if let number = self[key] as? NSNumber { return number.int64Value }
-        if let value = self[key] as? Int64 { return value }
-        return 0
-    }
-
-    func int(_ key: String) -> Int { Int(int64(key)) }
-
-    func bool(_ key: String) -> Bool {
-        if let number = self[key] as? NSNumber { return number.boolValue }
-        return self[key] as? Bool ?? false
-    }
-
-    func array(_ key: String) -> [[String: Any]] {
-        self[key] as? [[String: Any]] ?? []
-    }
-
-    func int64Array(_ key: String) -> [Int64] {
-        (self[key] as? [NSNumber])?.map(\.int64Value) ?? []
     }
 }

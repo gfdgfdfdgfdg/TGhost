@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import UIKit
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -12,33 +12,69 @@ final class AppModel: ObservableObject {
         case failed(String)
     }
 
-    // MARK: Published state
+    // MARK: - Состояние
 
     @Published private(set) var stage: Stage = .booting
     @Published private(set) var chats: [ChatSummary] = []
+    @Published private(set) var chatsLoaded = false
     @Published private(set) var messages: [MessageItem] = []
     @Published private(set) var currentChat: ChatSummary?
-    @Published private(set) var myName: String = ""
-    @Published var ghostMode = true
-    @Published var hideOnline = true
-    @Published var statusNote: String?
+    @Published private(set) var profile = UserProfile()
+    @Published private(set) var searchResults: [ChatSummary] = []
+    @Published private(set) var deletedCount = 0
+    @Published private(set) var connectionText = "Подключение…"
+    @Published private(set) var typingText: String?
+    @Published private(set) var loadingHistory = false
+    @Published private(set) var hasMoreHistory = true
     @Published var errorText: String?
+    @Published var notice: String?
     @Published var isSending = false
+    @Published private(set) var textSendReceipt: TextSendReceipt?
+    private var pendingTexts: [String: (chatId: Int64, text: String)] = [:]
+    @Published var replyTarget: ReplyTarget?
+    @Published private(set) var contacts: [UserProfile] = []
+    @Published private(set) var contactsLoaded = false
+    @Published private(set) var selectedContactChat: ChatSummary?
+    @Published private(set) var sessions: [TelegramSession] = []
+    @Published private(set) var sessionsLoaded = false
+    private var contactIds: Set<Int64> = []
 
-    // MARK: Device identity (по требованию проекта — Android)
-
-    let deviceModel = "Android"
-    let systemVersion = "Android 14"
-    let appVersion = "TGhost 0.1.0"
-
-    // MARK: Private
+    let ghost = GhostSettings.shared
+    let deviceModel = "iPhone"
+    let systemVersion = UIDevice.current.systemVersion
+    let appVersion = "GHOSTGRAM 0.2.0"
 
     private let engine = TDEngine()
     private var chatStore: [Int64: ChatSummary] = [:]
     private var historyStore: [Int64: [MessageItem]] = [:]
+    private var userCache: [Int64: UserProfile] = [:]
+    private var requestedUsers: Set<Int64> = []
+    private var pendingSearchIds: Set<Int64> = []
+    private var fileOwners: [Int: (chatId: Int64, messageId: Int64)] = [:]
+    private var chatPhotoOwners: [Int: Int64] = [:]
+    private var userPhotoOwners: [Int: Int64] = [:]
+    private var openedChatId: Int64?
     private var pendingPhone = ""
+    private var parametersSent = false
+    private var myId: Int64 = 0
+    private var typingTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+    private var searchGeneration = UUID().uuidString
+    private var readOutbox: [Int64: Int64] = [:]
+    private var historyRequests: [Int64: String] = [:]
+    private var lastTypingSent = Date.distantPast
+    private var locallyReadChats: Set<Int64> = []
+
+    private enum Key {
+        static let localRead = "tghost.locallyReadChats"
+    }
+
+    // MARK: - Init
 
     init() {
+        loadLocalRead()
+        deletedCount = 0
         engine.onUpdate = { [weak self] update in
             Task { @MainActor in self?.handle(update) }
         }
@@ -48,19 +84,20 @@ final class AppModel: ObservableObject {
         engine.start()
     }
 
-    // MARK: Authorization
+    // MARK: - Авторизация
 
     func requestCode(phone: String) {
         let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 6 else {
-            errorText = "Введите номер в формате +7…"
+            errorText = "Введите номер в международном формате, например +7 999 000-00-00"
             return
         }
         pendingPhone = trimmed
         errorText = nil
         engine.send([
             "@type": "setAuthenticationPhoneNumber",
-            "phone_number": trimmed
+            "phone_number": trimmed,
+            "@extra": "auth:phone"
         ])
     }
 
@@ -70,138 +107,468 @@ final class AppModel: ObservableObject {
         errorText = nil
         engine.send([
             "@type": "checkAuthenticationCode",
-            "code": trimmed
+            "code": trimmed,
+            "@extra": "auth:code"
         ])
     }
 
     func submitPassword(_ password: String) {
+        guard !password.isEmpty else { return }
         errorText = nil
         engine.send([
             "@type": "checkAuthenticationPassword",
-            "password": password
+            "password": password,
+            "@extra": "auth:password"
         ])
     }
 
     func logout() {
-        engine.send(["@type": "logOut"])
+        engine.send(["@type": "logOut", "@extra": "auth:logout"])
     }
 
-    // MARK: Chats
+    // MARK: - Чаты
 
     func loadChats() {
         engine.send([
-            "@type": "getChats",
+            "@type": "loadChats",
             "chat_list": ["@type": "chatListMain"],
             "limit": 100,
+            "@extra": "loadChats"
+        ])
+        fetchLoadedChats()
+    }
+
+    private func fetchLoadedChats() {
+        engine.send([
+            "@type": "getChats",
+            "chat_list": ["@type": "chatListMain"],
+            "limit": 200,
             "@extra": "chats"
         ])
     }
 
-    func open(_ chat: ChatSummary) {
+    func loadContacts() {
+        engine.send(["@type": "getContacts", "@extra": "contacts"])
+    }
+
+    func openContact(_ user: UserProfile) {
+        selectedContactChat = nil
+        engine.send(["@type": "createPrivateChat", "user_id": user.id,
+                     "force": false, "@extra": "contactChat"])
+    }
+
+    func loadSessions() {
+        sessionsLoaded = false
+        engine.send(["@type": "getActiveSessions", "@extra": "sessions"])
+    }
+
+    func terminateSession(_ id: Int64) {
+        guard sessions.contains(where: { $0.id == id && !$0.isCurrent }) else { return }
+        engine.send(["@type": "terminateSession", "session_id": id, "@extra": "terminateSession"])
+    }
+
+    func refresh() {
+        loadChats()
+    }
+
+    func openChat(_ chat: ChatSummary) {
+        if currentChat?.id == chat.id { return }
+        if let previous = openedChatId {
+            engine.send(["@type": "closeChat", "chat_id": previous])
+        }
+        openedChatId = chat.id
         currentChat = chat
-        messages = historyStore[chat.id] ?? []
-        loadHistory(chatId: chat.id)
-        markViewedLocally(chatId: chat.id)
+        replyTarget = nil
+        typingText = nil
+        hasMoreHistory = true
+        publishMessages(chatId: chat.id)
+        loadHistory(chatId: chat.id, fromMessageId: 0)
+        markRead(chatId: chat.id)
         hideOnlineIfNeeded()
+        if let fileId = chat.photoFileId, chat.photoPath == nil {
+            downloadFile(fileId, chatId: chat.id)
+        }
+        engine.send([
+            "@type": "openChat",
+            "chat_id": chat.id
+        ])
     }
 
     func closeChat() {
+        if let id = openedChatId {
+            engine.send(["@type": "closeChat", "chat_id": id])
+            openedChatId = nil
+        }
         currentChat = nil
+        loadingHistory = false
         messages = []
+        replyTarget = nil
+        typingText = nil
     }
+
+    func loadOlderMessages() {
+        guard let chat = currentChat, hasMoreHistory, !loadingHistory else { return }
+        guard let oldest = messages.first(where: { !$0.isDeleted })?.id else { return }
+        loadingHistory = true
+        loadHistory(chatId: chat.id, fromMessageId: oldest)
+    }
+
+    private func loadHistory(chatId: Int64, fromMessageId: Int64) {
+        let request = "history:\(chatId):\(fromMessageId):\(UUID().uuidString)"
+        historyRequests[chatId] = request
+        if fromMessageId == 0 { loadingHistory = true }
+        engine.send([
+            "@type": "getChatHistory",
+            "chat_id": chatId,
+            "from_message_id": fromMessageId,
+            "offset": 0,
+            "limit": 60,
+            "only_local": false,
+            "@extra": request
+        ])
+    }
+
+    // MARK: - Отправка
 
     func sendMessage(_ text: String) {
         guard let chat = currentChat else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        isSending = true
-        engine.send([
+
+        let request = "send:\(chat.id):\(UUID().uuidString)"
+        pendingTexts[request] = (chat.id, text)
+        var payload: [String: Any] = [
             "@type": "sendMessage",
             "chat_id": chat.id,
             "input_message_content": [
                 "@type": "inputMessageText",
-                "text": ["@type": "formattedText", "text": trimmed]
+                "text": ["@type": "formattedText", "text": trimmed],
+                "clear_draft": true
+            ],
+            "@extra": request
+        ]
+        if let reply = replyTarget {
+            payload["reply_to"] = [
+                "@type": "inputMessageReplyToMessage",
+                "message_id": reply.id
+            ]
+        }
+        isSending = true
+        engine.send(payload)
+        replyTarget = nil
+    }
+
+    func sendPhoto(_ data: Data, caption: String = "") {
+        guard let chat = currentChat else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tghost-\(UUID().uuidString).jpg")
+        do {
+            try data.write(to: url)
+        } catch {
+            errorText = "Не удалось подготовить фото"
+            return
+        }
+        let image = UIImage(data: data)
+        let width = max(1, Int(image?.size.width ?? 1280))
+        let height = max(1, Int(image?.size.height ?? 1280))
+
+        var payload: [String: Any] = [
+            "@type": "sendMessage",
+            "chat_id": chat.id,
+            "input_message_content": [
+                "@type": "inputMessagePhoto",
+                "photo": [
+                    "@type": "inputPhoto",
+                    "photo": ["@type": "inputFileLocal", "path": url.path],
+                    "width": width,
+                    "height": height
+                ],
+                "caption": ["@type": "formattedText", "text": caption]
             ],
             "@extra": "send:\(chat.id)"
+        ]
+        if let reply = replyTarget {
+            payload["reply_to"] = [
+                "@type": "inputMessageReplyToMessage",
+                "message_id": reply.id
+            ]
+        }
+        isSending = true
+        engine.send(payload)
+        replyTarget = nil
+    }
+
+    func deleteMessage(_ item: MessageItem, revoke: Bool) {
+        engine.send([
+            "@type": "deleteMessages",
+            "chat_id": item.chatId,
+            "message_ids": [item.id],
+            "revoke": revoke,
+            "@extra": "delete:\(item.chatId):\(item.id)"
         ])
     }
 
-    // MARK: Ghost controls
+    func downloadPhoto(_ item: MessageItem) {
+        guard let fileId = item.photoFileId else { return }
+        downloadFile(fileId, chatId: item.chatId)
+    }
+
+    func userTyping() {
+        guard stage == .ready, let chat = currentChat else { return }
+        guard !ghost.effectiveHideTyping else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastTypingSent) > 3 else { return }
+        lastTypingSent = now
+        engine.send([
+            "@type": "sendChatAction",
+            "chat_id": chat.id,
+            "action": ["@type": "chatActionTyping"]
+        ])
+    }
+
+    // MARK: - Поиск
+
+    func search(_ query: String) {
+        searchTask?.cancel()
+        searchGeneration = UUID().uuidString
+        pendingSearchIds = []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            return
+        }
+
+        // Локальные совпадения показываем сразу.
+        let lowered = trimmed.lowercased()
+        searchResults = chats.filter { $0.title.lowercased().contains(lowered) }
+
+        let generation = searchGeneration
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.engine.send([
+                "@type": "searchChats",
+                "query": trimmed,
+                "limit": 30,
+                "@extra": "search:\(generation)"
+            ])
+        }
+    }
+
+    func clearSearch() {
+        searchTask?.cancel()
+        searchGeneration = UUID().uuidString
+        pendingSearchIds = []
+        searchResults = []
+        pendingSearchIds = []
+    }
+
+    // MARK: - Ghost
+
+    func refreshPresence() {
+        hideOnlineIfNeeded()
+    }
 
     func hideOnlineIfNeeded() {
-        guard hideOnline else { return }
-        engine.send([
-            "@type": "setOption",
-            "name": "online",
-            "value": ["@type": "optionValueBoolean", "value": false]
-        ])
+        guard stage == .ready else { return }
+        if ghost.effectiveHideOnline {
+            engine.send([
+                "@type": "setOption",
+                "name": "online",
+                "value": ["@type": "optionValueBoolean", "value": false]
+            ])
+        } else {
+            engine.send([
+                "@type": "setOption",
+                "name": "online",
+                "value": ["@type": "optionValueBoolean", "value": true]
+            ])
+        }
     }
 
     func applyGhostSettings() {
         hideOnlineIfNeeded()
-        statusNote = ghostMode ? "Ghost: чтение без отметок" : "Ghost выключен"
+        if let chat = currentChat {
+            publishMessages(chatId: chat.id)
+        }
+        notice = ghost.masterEnabled ? "Ghost-режим включён" : "Ghost-режим выключен"
+        scheduleNoticeClear()
     }
 
-    // MARK: Incoming
+    func clearDeletedArchive() {
+        DeletedStore.shared.removeAll()
+        deletedCount = 0
+        if let chat = currentChat {
+            publishMessages(chatId: chat.id)
+        }
+        notice = "Архив удалённых очищен"
+        scheduleNoticeClear()
+    }
+
+    // MARK: - Входящие обновления
 
     private func handle(_ update: [String: Any]) {
         switch update.string("@type") {
         case "updateAuthorizationState":
             handleAuthorization(update.dict("authorization_state") ?? [:])
 
+        case "updateConnectionState":
+            handleConnection(update.dict("state") ?? [:])
+
         case "updateNewChat":
-            guard let chat = update.dict("chat") else { return }
-            upsertChat(chat)
+            guard let json = update.dict("chat") else { return }
+            upsertChat(json)
+            requestChatPhoto(json)
+
+        case "updateChatTitle":
+            mutateChat(update.int64("chat_id")) { $0.title = update.string("title") }
+
+        case "updateChatPhoto":
+            guard let photo = update.dict("photo") else { return }
+            let fileId = (photo.dict("small") ?? [:]).int("id")
+            mutateChat(update.int64("chat_id")) { summary in
+                summary.photoFileId = fileId > 0 ? fileId : nil
+                summary.photoPath = nil
+            }
+            if fileId > 0 {
+                chatPhotoOwners[fileId] = update.int64("chat_id")
+                downloadFile(fileId, chatId: update.int64("chat_id"))
+            }
 
         case "updateChatLastMessage":
-            let id = update.int64("chat_id")
-            guard var summary = chatStore[id], let last = update.dict("last_message") else { return }
-            if let item = MessageItem.from(last) {
+            let chatId = update.int64("chat_id")
+            guard var summary = chatStore[chatId] else { return }
+            if let last = update.dict("last_message"), let item = MessageItem.from(last, chatId: chatId) {
                 summary.lastText = preview(item)
                 summary.lastDate = item.date
+                if summary.kind == .group || summary.kind == .channel, !item.isOutgoing {
+                    summary.lastSenderName = name(for: item.senderId)
+                } else {
+                    summary.lastSenderName = nil
+                }
+            } else {
+                summary.lastText = ""
+                summary.lastDate = nil
             }
-            chatStore[id] = summary
+            applyPositions(update.array("positions"), to: &summary)
+            chatStore[chatId] = summary
             publishChats()
 
-        case "updateNewMessage":
-            guard let message = update.dict("message"),
-                  let item = MessageItem.from(message) else { return }
-            historyStore[item.chatId, default: []].append(item)
-            if currentChat?.id == item.chatId {
-                messages.append(item)
+        case "updateChatPosition":
+            let chatId = update.int64("chat_id")
+            guard var summary = chatStore[chatId], let position = update.dict("position") else { return }
+            if (position.dict("chat_list") ?? [:]).string("@type") == "chatListMain" {
+                summary.order = position.int64("order")
+                summary.isPinned = position.bool("is_pinned")
             }
-            if var summary = chatStore[item.chatId] {
-                summary.lastText = preview(item)
-                summary.lastDate = item.date
-                if !item.isOutgoing && currentChat?.id != item.chatId {
-                    summary.unreadCount += 1
-                }
-                chatStore[item.chatId] = summary
-                publishChats()
-            }
-            if ghostMode {
-                // Отмечаем только у себя: отправитель НЕ увидит «прочитано».
-                markViewedLocally(chatId: item.chatId)
-            }
+            chatStore[chatId] = summary
+            publishChats()
+
+        case "updateChatReadOutbox":
+            let id = update.int64("chat_id")
+            readOutbox[id] = update.int64("last_read_outbox_message_id")
+            if currentChat?.id == id { publishMessages(chatId: id) }
 
         case "updateChatReadInbox":
-            let id = update.int64("chat_id")
-            guard var summary = chatStore[id] else { return }
-            summary.unreadCount = update.int("unread_count")
-            chatStore[id] = summary
+            let chatId = update.int64("chat_id")
+            guard var summary = chatStore[chatId] else { return }
+            if ghost.effectiveReadReceiptsOff, locallyReadChats.contains(chatId) {
+                summary.unreadCount = 0
+            } else {
+                summary.unreadCount = update.int("unread_count")
+            }
+            chatStore[chatId] = summary
             publishChats()
 
-        case "updateUser":
-            if let user = update.dict("user"), user.int64("id") == myId {
-                let first = user.string("first_name")
-                let last = user.string("last_name")
-                myName = "\(first) \(last)".trimmingCharacters(in: .whitespaces)
+        case "updateChatUnreadMentionCount":
+            break
+
+        case "updateNewMessage":
+            guard let json = update.dict("message"),
+                  var item = MessageItem.from(json) else { return }
+            item.senderName = name(for: item.senderId)
+            insertMessage(item)
+            if !item.isOutgoing {
+                ensureUser(item.senderId)
             }
+            if item.chatId != currentChat?.id {
+                locallyReadChats.remove(item.chatId)
+            }
+            if let fileId = item.photoFileId {
+                fileOwners[fileId] = (item.chatId, item.id)
+                if ghost.autoDownloadMedia {
+                    downloadFile(fileId, chatId: item.chatId)
+                }
+            }
+            bumpChat(with: item)
+            sendTypingReadIfNeeded(chatId: item.chatId)
+
+        case "updateMessageContent":
+            let chatId = update.int64("chat_id")
+            let messageId = update.int64("message_id")
+            guard let content = update.dict("new_content"),
+                  let document = messageDocument(chatId: chatId, messageId: messageId, content: content) else { return }
+            replaceMessage(document, chatId: chatId, messageId: messageId)
+
+        case "updateMessageEdited":
+            let chatId = update.int64("chat_id")
+            let messageId = update.int64("message_id")
+            mutateMessage(chatId: chatId, messageId: messageId) { $0.isEdited = true }
+
+        case "updateDeleteMessages":
+            handleDeleted(update)
+
+        case "updateMessageSendSucceeded":
+            let oldId = update.int64("old_message_id")
+            guard let json = update.dict("message"),
+                  let item = MessageItem.from(json) else { return }
+            insertMessage(item, replacing: oldId)
+            isSending = false
+            bumpChat(with: item)
+            if let fileId = item.photoFileId {
+                fileOwners[fileId] = (item.chatId, item.id)
+                downloadFile(fileId, chatId: item.chatId)
+            }
+
+        case "updateMessageSendFailed":
+            let oldId = update.int64("old_message_id")
+            if let json = update.dict("message"), var item = MessageItem.from(json) {
+                item.sendFailed = true
+                item.isPending = false
+                insertMessage(item, replacing: oldId)
+            }
+            errorText = "Не удалось отправить сообщение. Текст сохранён в переписке; скопируйте его для повторной отправки."
+            isSending = false
+
+        case "updateFile":
+            handleFile(update)
+
+        case "updateChatAction":
+            handleChatAction(update)
+
+        case "updateUser":
+            guard let json = update.dict("user") else { return }
+            let user = UserProfile.from(json)
+            userCache[user.id] = user
+            if user.id == myId { profile = user }
+            applyUserName(user)
+            if let fileId = user.photoFileId {
+                userPhotoOwners[fileId] = user.id
+                downloadFile(fileId, chatId: 0)
+            }
+
+        case "updateUserStatus":
+            break
+
+        case "updateOption":
+            break
 
         default:
             break
         }
     }
+
+    // MARK: - Авторизация / соединение
 
     private func handleAuthorization(_ state: [String: Any]) {
         switch state.string("@type") {
@@ -210,34 +577,60 @@ final class AppModel: ObservableObject {
 
         case "authorizationStateWaitPhoneNumber":
             stage = .waitPhone
+            errorText = nil
 
         case "authorizationStateWaitCode":
             stage = .waitCode
+            errorText = nil
 
         case "authorizationStateWaitPassword":
             stage = .waitPassword
+            errorText = nil
+
+        case "authorizationStateWaitOtherDeviceConfirmation":
+            stage = .waitCode
+            notice = "Подтверди вход в официальном Telegram"
+            scheduleNoticeClear()
 
         case "authorizationStateReady":
             stage = .ready
-            applyGhostSettings()
             loadChats()
+            engine.send(["@type": "getMe", "@extra": "me"])
+            hideOnlineIfNeeded()
             engine.send([
-                "@type": "getMe",
-                "@extra": "me"
+                "@type": "setOption",
+                "name": "notification_group_count_max",
+                "value": ["@type": "optionValueInteger", "value": 0]
             ])
 
         case "authorizationStateLoggingOut":
-            statusNote = "Выход…"
+            connectionText = "Выход…"
 
         case "authorizationStateClosed":
-            stage = .failed("Сессия закрыта")
+            stage = .failed("Сессия закрыта. Перезапустите приложение для входа.")
+            chats = []; messages = []; contacts = []; profile = UserProfile()
+            chatStore.removeAll(); historyStore.removeAll(); userCache.removeAll()
 
         default:
             break
         }
     }
 
+    private func handleConnection(_ state: [String: Any]) {
+        switch state.string("@type") {
+        case "connectionStateReady": connectionText = "Подключено"
+        case "connectionStateConnecting": connectionText = "Подключение…"
+        case "connectionStateUpdating": connectionText = "Обновление…"
+        case "connectionStateWaitingForNetwork": connectionText = "Ожидание сети"
+        case "connectionStateConnectingToProxy": connectionText = "Прокси…"
+        default: connectionText = "Соединение"
+        }
+    }
+
     private func sendTdlibParameters() {
+        guard !parametersSent else { return }
+        parametersSent = true
+
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let database = support.appendingPathComponent("tgdb", isDirectory: true)
         let files = support.appendingPathComponent("tgfiles", isDirectory: true)
@@ -246,6 +639,7 @@ final class AppModel: ObservableObject {
 
         engine.send([
             "@type": "setTdlibParameters",
+            "@extra": "parameters",
             "api_id": Secrets.apiId,
             "api_hash": Secrets.apiHash,
             "database_directory": database.path,
@@ -255,7 +649,7 @@ final class AppModel: ObservableObject {
             "use_chat_info_database": true,
             "use_message_database": true,
             "use_secret_chats": false,
-            "system_language_code": "en",
+            "system_language_code": "ru",
             "device_model": deviceModel,
             "system_version": systemVersion,
             "application_version": appVersion,
@@ -264,57 +658,101 @@ final class AppModel: ObservableObject {
         ])
     }
 
-    private func loadHistory(chatId: Int64) {
-        engine.send([
-            "@type": "getChatHistory",
-            "chat_id": chatId,
-            "from_message_id": 0,
-            "offset": 0,
-            "limit": 60,
-            "only_local": false,
-            "@extra": "history:\(chatId)"
-        ])
-    }
-
-    private func markViewedLocally(chatId: Int64) {
-        let items = historyStore[chatId] ?? []
-        guard !items.isEmpty else { return }
-        let ids = items.suffix(30).map(\.id)
-        engine.send([
-            "@type": "viewMessages",
-            "chat_id": chatId,
-            "message_ids": ids,
-            // false = отметить прочитанным только у себя, без отчёта отправителю
-            "force_read": !ghostMode,
-            "@extra": "viewed"
-        ])
-        if var summary = chatStore[chatId] {
-            summary.unreadCount = 0
-            chatStore[chatId] = summary
-            publishChats()
-        }
-    }
-
-    private var myId: Int64 {
-        if let value = UserDefaults.standard.object(forKey: "tghost.myId") as? NSNumber {
-            return value.int64Value
-        }
-        return 0
-    }
-
-    // MARK: Responses
+    // MARK: - Ответы на запросы
 
     private func handleResult(_ extra: String, _ result: [String: Any]) {
+        if extra == "loadChats" {
+            if result.string("@type") != "error" || result.int("code") == 404 {
+                fetchLoadedChats()
+                return
+            }
+        }
         if result.string("@type") == "error" {
-            let text = result.string("message")
-            errorText = text
-            if extra.hasPrefix("send:") { isSending = false }
+            if extra == "sessions" { sessionsLoaded = true }
+            let message = result.string("message")
+            if stage == .ready {
+                notice = message.isEmpty ? "Ошибка запроса" : message
+                scheduleNoticeClear()
+            } else {
+                errorText = message
+            }
+            if extra.hasPrefix("history:") {
+                let parts = extra.split(separator: ":")
+                if parts.count > 1, let id = Int64(parts[1]), historyRequests[id] == extra {
+                    historyRequests.removeValue(forKey: id)
+                    if currentChat?.id == id { loadingHistory = false }
+                }
+            }
+            if extra.hasPrefix("send:") { isSending = false; pendingTexts.removeValue(forKey: extra) }
+            if extra.hasPrefix("user:"), let id = Int64(extra.dropFirst(5)) { requestedUsers.remove(id) }
+            return
+        }
+
+        if extra == "contacts" {
+            contactIds = Set(result.int64Array("user_ids"))
+            contacts = contactIds.compactMap { userCache[$0] }.sorted { $0.displayName < $1.displayName }
+            contactsLoaded = true
+            contactIds.forEach { ensureUser($0) }
+            return
+        }
+        if extra == "contactChat" {
+            upsertChat(result)
+            selectedContactChat = chatStore[result.int64("id")]
+            return
+        }
+        if extra == "sessions" {
+            sessions = result.array("sessions").map(TelegramSession.init)
+            sessionsLoaded = true
+            return
+        }
+        if extra == "terminateSession" { loadSessions(); return }
+
+        if extra.hasPrefix("file:") {
+            handleFile(["file": result])
+            return
+        }
+
+        if extra == "me" {
+            profile = UserProfile.from(result)
+            myId = profile.id
+            if let fileId = profile.photoFileId {
+                userPhotoOwners[fileId] = profile.id
+                downloadFile(fileId, chatId: 0)
+            }
+            return
+        }
+
+        if extra.hasPrefix("searchChat:") {
+            guard extra.hasPrefix("searchChat:\(searchGeneration):") else { return }
+            upsertChat(result)
+            requestChatPhoto(result)
+            if let chat = chatStore[result.int64("id")], !searchResults.contains(where: { $0.id == chat.id }) {
+                searchResults.append(chat)
+            }
             return
         }
 
         if extra.hasPrefix("chat:") {
             upsertChat(result)
-        } else if extra == "chats" {
+            requestChatPhoto(result)
+            let id = result.int64("id")
+            if pendingSearchIds.remove(id) != nil, let chat = chatStore[id] {
+                searchResults.append(chat)
+                searchResults.sort { $0.order > $1.order }
+            }
+            return
+        }
+
+        if extra.hasPrefix("user:") {
+            let user = UserProfile.from(result)
+            userCache[user.id] = user
+            requestedUsers.remove(user.id)
+            applyUserName(user)
+            return
+        }
+
+        if extra == "chats" {
+            chatsLoaded = true
             result.int64Array("chat_ids").forEach { id in
                 engine.send([
                     "@type": "getChat",
@@ -322,73 +760,564 @@ final class AppModel: ObservableObject {
                     "@extra": "chat:\(id)"
                 ])
             }
-        } else if extra.hasPrefix("history:") {
-            let chatId = Int64(extra.dropFirst("history:".count)) ?? 0
-            let items = result.array("messages").compactMap(MessageItem.from).sorted { $0.id < $1.id }
-            historyStore[chatId] = items
-            if currentChat?.id == chatId {
-                messages = items
-            }
-            if ghostMode {
-                markViewedLocally(chatId: chatId)
-            }
-        } else if extra.hasPrefix("send:") {
+            return
+        }
+
+        if extra.hasPrefix("history:") {
+            handleHistory(extra: extra, result: result)
+            return
+        }
+
+        if extra.hasPrefix("send:") {
             isSending = false
-            if let message = MessageItem.from(result) {
-                historyStore[message.chatId, default: []].append(message)
-                if currentChat?.id == message.chatId {
-                    messages.append(message)
+            let chatId = extra.split(separator: ":").dropFirst().first.flatMap { Int64($0) } ?? result.int64("chat_id")
+            guard let item = MessageItem.from(result, chatId: chatId) else { return }
+            if let pending = pendingTexts.removeValue(forKey: extra) {
+                textSendReceipt = TextSendReceipt(id: UUID(), chatId: pending.chatId, text: pending.text)
+            }
+            insertMessage(item)
+            bumpChat(with: item)
+            if let fileId = item.photoFileId {
+                fileOwners[fileId] = (chatId, item.id)
+                downloadFile(fileId, chatId: chatId)
+            }
+            return
+        }
+
+        if extra.hasPrefix("search:") {
+            guard extra == "search:\(searchGeneration)" else { return }
+            let ids = result.int64Array("chat_ids")
+            for id in ids {
+                if let chat = chatStore[id] {
+                    if !searchResults.contains(where: { $0.id == id }) {
+                        searchResults.append(chat)
+                    }
+                } else {
+                    pendingSearchIds.insert(id)
+                    engine.send([
+                        "@type": "getChat",
+                        "chat_id": id,
+                        "@extra": "searchChat:\(searchGeneration):\(id)"
+                    ])
                 }
             }
-        } else if extra == "me" {
-            myIdStore(result.int64("id"))
-            let first = result.string("first_name")
-            let last = result.string("last_name")
-            myName = "\(first) \(last)".trimmingCharacters(in: .whitespaces)
+            searchResults.sort { $0.order > $1.order }
         }
     }
 
-    private func myIdStore(_ id: Int64) {
-        UserDefaults.standard.set(NSNumber(value: id), forKey: "tghost.myId")
+    // MARK: - История
+
+    private func handleHistory(extra: String, result: [String: Any]) {
+        let parts = extra.split(separator: ":")
+        let chatId = Int64(parts.count > 1 ? String(parts[1]) : "0") ?? 0
+        let fromId = Int64(parts.count > 2 ? String(parts[2]) : "0") ?? 0
+        guard chatId != 0, historyRequests[chatId] == extra else { return }
+        historyRequests.removeValue(forKey: chatId)
+
+        let incoming = result.array("messages").compactMap { json -> MessageItem? in
+            var item = MessageItem.from(json, chatId: chatId)
+            item?.senderName = name(for: item?.senderId)
+            return item
+        }
+
+        var store = historyStore[chatId] ?? []
+        for item in incoming {
+            if let existingIndex = store.firstIndex(where: { $0.id == item.id }) {
+                var merged = item
+                merged.photoPath = merged.photoPath ?? store[existingIndex].photoPath
+                merged.isDeleted = store[existingIndex].isDeleted
+                merged.replyPreview = store[existingIndex].replyPreview ?? merged.replyPreview
+                merged.replySender = store[existingIndex].replySender ?? merged.replySender
+                store[existingIndex] = merged
+            } else {
+                store.append(item)
+            }
+        }
+
+        // Удалённые сообщения из локального архива.
+        if ghost.effectiveKeepDeleted {
+            for tombstone in DeletedStore.shared.tombstones(for: chatId) where !store.contains(where: { $0.id == tombstone.id }) {
+                store.append(tombstone)
+            }
+        }
+        store.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+
+        // Подтягиваем превью ответов из уже загруженной истории.
+        for index in store.indices {
+            guard let targetId = store[index].replyToId,
+                  store[index].replyPreview == nil,
+                  let target = store.first(where: { $0.id == targetId }) else { continue }
+            store[index].replyPreview = preview(target)
+            store[index].replySender = target.isOutgoing ? "Вы" : (target.senderName ?? (chatStore[chatId]?.kind == .private ? chatStore[chatId]?.title : nil))
+        }
+
+        historyStore[chatId] = store
+        if currentChat?.id == chatId {
+            loadingHistory = false
+            hasMoreHistory = incoming.contains { fromId == 0 || $0.id < fromId }
+        }
+
+        if currentChat?.id == chatId {
+            publishMessages(chatId: chatId)
+            markRead(chatId: chatId)
+        }
+
+        for item in incoming {
+            if let fileId = item.photoFileId {
+                fileOwners[fileId] = (chatId, item.id)
+                if ghost.autoDownloadMedia {
+                    downloadFile(fileId, chatId: chatId)
+                }
+            }
+            ensureUser(item.senderId)
+        }
+
+        if var chat = chatStore[chatId], chat.lastText.isEmpty, let last = store.last(where: { !$0.isDeleted }) {
+            chat.lastText = preview(last)
+            chat.lastDate = last.date
+            chatStore[chatId] = chat
+            publishChats()
+        } else if var chat = chatStore[chatId], chat.lastText.isEmpty, let last = store.last {
+            chat.lastText = "Сообщение удалено"
+            chat.lastDate = last.date
+            chatStore[chatId] = chat
+            publishChats()
+        }
     }
 
-    // MARK: Store
+    private func sendTypingReadIfNeeded(chatId: Int64) {
+        guard currentChat?.id == chatId else { return }
+        guard !ghost.effectiveReadReceiptsOff else {
+            if var summary = chatStore[chatId] {
+                summary.unreadCount = 0
+                chatStore[chatId] = summary
+                publishChats()
+            }
+            return
+        }
+        markRead(chatId: chatId)
+    }
+
+    // MARK: - Удалённые сообщения
+
+    private func handleDeleted(_ update: [String: Any]) {
+        let chatId = update.int64("chat_id")
+        let ids = Set(update.int64Array("message_ids"))
+        guard !ids.isEmpty else { return }
+
+        historyStore[chatId]?.removeAll { ids.contains($0.id) }
+        if currentChat?.id == chatId { publishMessages(chatId: chatId) }
+        refreshSummaryPreview(chatId: chatId)
+    }
+
+    // MARK: - Файлы
+
+    private func handleFile(_ update: [String: Any]) {
+        guard let file = update.dict("file") else { return }
+        let fileId = file.int("id")
+        let local = file.dict("local") ?? [:]
+        guard local.bool("is_downloading_completed") else { return }
+        let path = local.string("path")
+        guard !path.isEmpty else { return }
+
+        if let owner = fileOwners[fileId] {
+            mutateMessage(chatId: owner.chatId, messageId: owner.messageId) { item in
+                item.photoPath = path
+            }
+        }
+        if let chatId = chatPhotoOwners[fileId] {
+            mutateChat(chatId) { $0.photoPath = path }
+        }
+        if let userId = userPhotoOwners[fileId] {
+            if var user = userCache[userId] {
+                user.photoPath = path
+                userCache[userId] = user
+                if userId == myId {
+                    profile.photoPath = path
+                }
+            } else if userId == myId {
+                profile.photoPath = path
+            }
+        }
+    }
+
+    private func downloadFile(_ fileId: Int, chatId: Int64) {
+        engine.send([
+            "@type": "downloadFile",
+            "file_id": fileId,
+            "priority": 16,
+            "offset": 0,
+            "limit": 0,
+            "synchronous": false,
+            "@extra": "file:\(fileId)"
+        ])
+    }
+
+    private func requestChatPhoto(_ json: [String: Any]) {
+        let fileId = ((json.dict("photo") ?? [:]).dict("small") ?? [:]).int("id")
+        if fileId > 0 {
+            chatPhotoOwners[fileId] = json.int64("id")
+            downloadFile(fileId, chatId: json.int64("id"))
+        }
+    }
+
+    // MARK: - Печатает…
+
+    private func handleChatAction(_ update: [String: Any]) {
+        let chatId = update.int64("chat_id")
+        guard chatId == currentChat?.id else { return }
+        let sender = update.dict("sender_id") ?? [:]
+        let senderId = sender.string("@type") == "messageSenderUser" ? sender.int64("user_id") : 0
+        let action = update.dict("action") ?? [:]
+        let isTyping = action.string("@type") == "chatActionTyping"
+
+        if isTyping, senderId != myId {
+            typingText = "\(name(for: senderId) ?? "Собеседник") печатает…"
+            typingTask?.cancel()
+            typingTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.typingText = nil
+            }
+        } else if !isTyping, senderId != myId {
+            typingText = nil
+        }
+    }
+
+    // MARK: - Стор
 
     private func upsertChat(_ json: [String: Any]) {
         let id = json.int64("id")
         guard id != 0 else { return }
 
-        let last = json.dict("last_message")
-        let previewItem = last.flatMap(MessageItem.from)
+        let type = json.dict("type") ?? [:]
+        let kind: ChatKind
+        switch type.string("@type") {
+        case "chatTypePrivate": kind = .private
+        case "chatTypeBasicGroup": kind = .group
+        case "chatTypeSupergroup": kind = type.bool("is_channel") ? .channel : .group
+        case "chatTypeSecret": kind = .secret
+        default: kind = .other
+        }
 
-        let summary = ChatSummary(
+        var summary = chatStore[id] ?? ChatSummary(
             id: id,
-            title: json.string("title").isEmpty ? "Chat \(id)" : json.string("title"),
-            unreadCount: json.int("unread_count"),
-            lastText: previewItem.map(preview) ?? "",
-            lastDate: previewItem?.date,
-            order: json.int64("order")
+            title: json.string("title"),
+            kind: kind,
+            unreadCount: 0,
+            lastText: "",
+            lastDate: nil,
+            order: 0,
+            photoFileId: nil,
+            photoPath: nil,
+            isMuted: false,
+            isPinned: false,
+            lastSenderName: nil
         )
+        if !json.string("title").isEmpty { summary.title = json.string("title") }
+        readOutbox[id] = json.int64("last_read_outbox_message_id")
+        summary.kind = kind
+        summary.unreadCount = json.int("unread_count")
+        summary.isMuted = (json.dict("notification_settings") ?? [:]).int64("mute_for") > 0
+
+        if let last = json.dict("last_message"), let item = MessageItem.from(last, chatId: id) {
+            summary.lastText = preview(item)
+            summary.lastDate = item.date
+            if kind == .group || kind == .channel, !item.isOutgoing {
+                summary.lastSenderName = name(for: item.senderId)
+            }
+        }
+        let photoFileId = ((json.dict("photo") ?? [:]).dict("small") ?? [:]).int("id")
+        if photoFileId > 0 { summary.photoFileId = photoFileId }
+
+        applyPositions(json.array("positions"), to: &summary)
         chatStore[id] = summary
+        publishChats()
+
+        if let last = json.dict("last_message"), let item = MessageItem.from(last, chatId: id) {
+            ensureUser(item.senderId)
+        }
+    }
+
+    private func applyPositions(_ positions: [[String: Any]], to summary: inout ChatSummary) {
+        summary.order = 0
+        summary.isPinned = false
+        guard let main = positions.first(where: {
+            ($0.dict("chat_list") ?? [:]).string("@type") == "chatListMain"
+        }) else { return }
+        summary.order = main.int64("order")
+        summary.isPinned = main.bool("is_pinned")
+    }
+
+    private func mutateChat(_ chatId: Int64, _ change: (inout ChatSummary) -> Void) {
+        guard var summary = chatStore[chatId] else { return }
+        change(&summary)
+        chatStore[chatId] = summary
+        if currentChat?.id == chatId {
+            currentChat = summary
+        }
         publishChats()
     }
 
     private func publishChats() {
-        chats = chatStore.values.sorted { lhs, rhs in
-            if lhs.order == rhs.order { return lhs.id > rhs.id }
-            return lhs.order > rhs.order
+        var values = chatStore.values.filter { $0.order > 0 }
+        if ghost.effectiveReadReceiptsOff {
+            for index in values.indices where locallyReadChats.contains(values[index].id) {
+                values[index].unreadCount = 0
+            }
+        }
+        chats = values.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.order != rhs.order { return lhs.order > rhs.order }
+            let left = lhs.lastDate ?? .distantPast
+            let right = rhs.lastDate ?? .distantPast
+            if left != right { return left > right }
+            return lhs.id > rhs.id
+        }
+        if let current = currentChat, let fresh = chatStore[current.id] {
+            currentChat = fresh
         }
     }
 
-    private func preview(_ item: MessageItem) -> String {
-        switch item.kind {
-        case .text: return item.text
-        case .photo: return "📷 Фото"
-        case .video: return "🎬 Видео"
-        case .voice: return "🎤 Голосовое"
-        case .sticker: return "🙂 Стикер"
-        case .document: return "📎 Документ"
-        case .other: return "Сообщение"
+    private func bumpChat(with item: MessageItem) {
+        guard var summary = chatStore[item.chatId] else { return }
+        summary.lastText = preview(item)
+        summary.lastDate = item.date
+        if summary.kind == .group || summary.kind == .channel, !item.isOutgoing {
+            summary.lastSenderName = item.senderName ?? name(for: item.senderId)
+        } else {
+            summary.lastSenderName = nil
+        }
+        // TDLib updateChatReadInbox is authoritative for unread counters.
+        chatStore[item.chatId] = summary
+        publishChats()
+    }
+
+    private func refreshSummaryPreview(chatId: Int64) {
+        guard var summary = chatStore[chatId] else { return }
+        let store = historyStore[chatId] ?? []
+        if let last = store.last(where: { !$0.isDeleted }) {
+            summary.lastText = preview(last)
+            summary.lastDate = last.date
+            summary.lastSenderName = last.isOutgoing ? nil : last.senderName
+        } else if let last = store.last {
+            summary.lastText = "Сообщение удалено"
+            summary.lastDate = last.date
+        }
+        chatStore[chatId] = summary
+        publishChats()
+    }
+
+    private func insertMessage(_ item: MessageItem, replacing oldId: Int64? = nil) {
+        var store = historyStore[item.chatId] ?? []
+        store.removeAll { $0.id == item.id || ($0.id == oldId) }
+        store.append(item)
+        store.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+        historyStore[item.chatId] = store
+        if currentChat?.id == item.chatId {
+            publishMessages(chatId: item.chatId)
+            sendTypingReadIfNeeded(chatId: item.chatId)
         }
     }
+
+    private func replaceMessage(_ json: [String: Any], chatId: Int64, messageId: Int64) {
+        guard var item = MessageItem.from(json, chatId: chatId) else { return }
+        item.senderName = name(for: item.senderId)
+        if var store = historyStore[chatId], let index = store.firstIndex(where: { $0.id == messageId }) {
+            item.isDeleted = store[index].isDeleted
+            item.photoPath = store[index].photoPath ?? item.photoPath
+            if item.replyToId == nil {
+                item.replyToId = store[index].replyToId
+                item.replyPreview = store[index].replyPreview
+                item.replySender = store[index].replySender
+            }
+            store[index] = item
+            historyStore[chatId] = store
+            if currentChat?.id == chatId { publishMessages(chatId: chatId) }
+            if let fileId = item.photoFileId {
+                fileOwners[fileId] = (chatId, messageId)
+                if ghost.autoDownloadMedia { downloadFile(fileId, chatId: chatId) }
+            }
+        }
+    }
+
+    private func mutateMessage(chatId: Int64, messageId: Int64, _ change: (inout MessageItem) -> Void) {
+        guard var store = historyStore[chatId], let index = store.firstIndex(where: { $0.id == messageId }) else { return }
+        change(&store[index])
+        historyStore[chatId] = store
+        if currentChat?.id == chatId { publishMessages(chatId: chatId) }
+    }
+
+    private func messageDocument(chatId: Int64, messageId: Int64, content: [String: Any]) -> [String: Any]? {
+        guard let existing = historyStore[chatId]?.first(where: { $0.id == messageId }) else {
+            return nil
+        }
+        return [
+            "id": messageId,
+            "chat_id": chatId,
+            "date": Int(existing.date.timeIntervalSince1970),
+            "is_outgoing": existing.isOutgoing,
+            "sender_id": ["@type": "messageSenderUser", "user_id": existing.senderId ?? 0],
+            "edit_date": existing.isEdited ? 1 : 0,
+            "content": content
+        ]
+    }
+
+    private func publishMessages(chatId: Int64) {
+        var store = historyStore[chatId] ?? []
+        if !ghost.effectiveKeepDeleted {
+            store.removeAll { $0.isDeleted }
+        } else {
+            for tombstone in DeletedStore.shared.tombstones(for: chatId) where !store.contains(where: { $0.id == tombstone.id }) {
+                store.append(tombstone)
+            }
+        }
+        store.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+        for index in store.indices where store[index].isOutgoing {
+            store[index].isUnread = store[index].id > (readOutbox[chatId] ?? 0)
+        }
+        messages = store
+    }
+
+    // MARK: - Прочитано
+
+    private func markRead(chatId: Int64) {
+        locallyReadChats.insert(chatId)
+        saveLocalRead()
+        if var updated = chatStore[chatId] {
+            updated.unreadCount = 0
+            chatStore[chatId] = updated
+            publishChats()
+        }
+
+        guard !ghost.effectiveReadReceiptsOff else { return }
+        let ids = (historyStore[chatId] ?? [])
+            .filter { !$0.isDeleted }
+            .suffix(60)
+            .map(\.id)
+        guard !ids.isEmpty else { return }
+        engine.send([
+            "@type": "viewMessages",
+            "chat_id": chatId,
+            "message_ids": ids,
+            "source": ["@type": "messageSourceChatHistory"],
+            "force_read": true
+        ])
+    }
+
+    private func loadLocalRead() {
+        let values = UserDefaults.standard.array(forKey: Key.localRead) as? [NSNumber] ?? []
+        locallyReadChats = Set(values.map(\.int64Value))
+    }
+
+    private func saveLocalRead() {
+        let values = locallyReadChats.map { NSNumber(value: $0) }
+        UserDefaults.standard.set(values, forKey: Key.localRead)
+    }
+
+    // MARK: - Пользователи
+
+    private func ensureUser(_ id: Int64?) {
+        guard let id, id > 0, userCache[id] == nil, !requestedUsers.contains(id) else { return }
+        requestedUsers.insert(id)
+        engine.send([
+            "@type": "getUser",
+            "user_id": id,
+            "@extra": "user:\(id)"
+        ])
+    }
+
+    private func name(for id: Int64?) -> String? {
+        guard let id else { return nil }
+        if id == myId { return "Вы" }
+        if let user = userCache[id] {
+            return user.displayName
+        }
+        if let chat = chatStore[id] {
+            return chat.title
+        }
+        return nil
+    }
+
+    private func applyUserName(_ user: UserProfile) {
+        if contactIds.contains(user.id) {
+            contacts.removeAll { $0.id == user.id }
+            contacts.append(user)
+            contacts.sort { $0.displayName < $1.displayName }
+        }
+        for chatId in historyStore.keys {
+            guard var store = historyStore[chatId] else { continue }
+            var changed = false
+            for index in store.indices where store[index].senderId == user.id {
+                store[index].senderName = user.displayName
+                changed = true
+            }
+            if changed {
+                historyStore[chatId] = store
+                if currentChat?.id == chatId { publishMessages(chatId: chatId) }
+            }
+        }
+        for chatId in chatStore.keys {
+            guard let last = historyStore[chatId]?.last(where: { !$0.isDeleted }),
+                  last.senderId == user.id,
+                  var summary = chatStore[chatId] else { continue }
+            summary.lastSenderName = user.displayName
+            chatStore[chatId] = summary
+        }
+        publishChats()
+    }
+
+    // MARK: - Утилиты
+
+    private func preview(_ item: MessageItem) -> String {
+        if item.isDeleted { return "Сообщение удалено" }
+        switch item.kind {
+        case .text: return item.text
+        case .photo: return item.text.isEmpty ? "📷 Фото" : "📷 \(item.text)"
+        case .video: return item.text.isEmpty ? "🎬 Видео" : "🎬 \(item.text)"
+        case .voice: return "🎤 Голосовое"
+        case .sticker: return item.text
+        case .document: return "📎 \(item.text)"
+        case .animation: return "GIF"
+        case .poll: return "📊 \(item.text)"
+        case .location: return "📍 Геопозиция"
+        case .call: return "📞 Звонок"
+        case .other: return item.text.isEmpty ? "Сообщение" : item.text
+        }
+    }
+
+    private func scheduleNoticeClear() {
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.notice = nil
+        }
+    }
+
+    // MARK: - Поиск по чатам (для UI)
+
+    func filteredChats(folder: ChatFolder) -> [ChatSummary] {
+        switch folder {
+        case .all: return chats
+        case .unread: return chats.filter { $0.unreadCount > 0 }
+        case .personal: return chats.filter { $0.kind == .private || $0.kind == .saved }
+        case .groups: return chats.filter { $0.kind == .group || $0.kind == .secret }
+        case .channels: return chats.filter { $0.kind == .channel }
+        }
+    }
+
+    func chat(withId id: Int64) -> ChatSummary? {
+        chatStore[id]
+    }
+}
+
+enum ChatFolder: String, CaseIterable, Identifiable {
+    case all = "Все"
+    case unread = "Непрочитанные"
+    case personal = "Личные"
+    case groups = "Группы"
+    case channels = "Каналы"
+
+    var id: String { rawValue }
 }
