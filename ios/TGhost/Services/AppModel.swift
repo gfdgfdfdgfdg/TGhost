@@ -87,6 +87,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var searchResults: [ChatSummary] = []
     @Published private(set) var messageSearchResults: [MessageItem] = []
     @Published private(set) var inChatSearchResults: [MessageItem] = []
+    @Published private(set) var chatFolders: [ChatFolderSummary] = []
+    @Published private(set) var starCount: Int64 = 0
+    @Published private(set) var starsLoaded = false
     @Published private(set) var reportOptions: [TelegramReportOption] = []
     @Published private(set) var reportTitle = ""
     @Published private(set) var reportComplete = false
@@ -853,6 +856,35 @@ final class AppModel: ObservableObject {
         ])
     }
 
+    func loadMyStars() {
+        starsLoaded = false
+        engine.send([
+            "@type": "getStarTransactions",
+            "owner_id": ["@type": "messageSenderUser", "user_id": myId],
+            "subscription_id": "",
+            "direction": NSNull(),
+            "offset": "",
+            "limit": 1,
+            "@extra": "myStars"
+        ])
+    }
+
+    private func applyChatFolders(_ infos: [[String: Any]]) {
+        chatFolders = infos.compactMap { json in
+            let id = json.int("id")
+            guard id > 0 else { return nil }
+            let title = ((json.dict("name") ?? [:]).dict("text") ?? [:]).string("text")
+            return ChatFolderSummary(
+                id: id,
+                title: title.isEmpty ? "Папка" : title,
+                icon: (json.dict("icon") ?? [:]).string("name"),
+                pinnedChatCount: json.int64Array("pinned_chat_ids").count,
+                includedChatCount: json.int64Array("included_chat_ids").count + json.int64Array("included_chats").count,
+                excludedChatCount: json.int64Array("excluded_chat_ids").count
+            )
+        }
+    }
+
     func searchInChat(chatId: Int64, query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { inChatSearchResults = []; return }
@@ -1017,6 +1049,9 @@ final class AppModel: ObservableObject {
 
         case "updateChatAddedToList", "updateChatRemovedFromList":
             break
+
+        case "updateChatFolders":
+            applyChatFolders(update.array("chat_folders"))
 
         case "updateNewMessage":
             guard let json = update.dict("message"),
@@ -1421,6 +1456,13 @@ final class AppModel: ObservableObject {
             formatter.countStyle = .file
             let value = formatter.string(fromByteCount: size) + " · \(count) files"
             if let continuation = storageContinuations.removeValue(forKey: key) { continuation.resume(returning: value) }
+            return
+        }
+
+        if extra == "myStars" {
+            let amount = result.dict("star_amount") ?? [:]
+            starCount = amount.int64("star_count")
+            starsLoaded = true
             return
         }
 
@@ -2153,6 +2195,13 @@ final class AppModel: ObservableObject {
 
     func chat(withId id: Int64) -> ChatSummary? {
         chatStore[id]
+    }
+
+    var recentCalls: [MessageItem] {
+        historyStore.values
+            .flatMap { $0 }
+            .filter { $0.kind == .call }
+            .sorted { $0.date > $1.date }
     }
 }
 

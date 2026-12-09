@@ -18,15 +18,26 @@ struct SettingsView: View {
                     NavigationLink("Настройки конфиденциальности") { PrivacySettingsView().environmentObject(model) }
                     NavigationLink("Заблокированные пользователи") { BlockedUsersView().environmentObject(model) }
                 }
-                Section("Уведомления") {
+                Section("Контакты") { NavigationLink("Контакты") { ContactsView().environmentObject(model) } }
+                Section("Уведомления и звуки") {
                     NavigationLink("Уведомления по чатам") { NotificationsSettingsView().environmentObject(model) }
                 }
                 Section("Данные и память") {
                     Toggle("Загружать медиа автоматически", isOn: $preferences.autoDownloadMedia)
-                    NavigationLink("Хранилище TDLib") { StorageSettingsView().environmentObject(model) }
+                    NavigationLink("Данные и память / очистка кэша") { StorageSettingsView().environmentObject(model) }
                 }
+                Section("Папки") { NavigationLink("Папки с чатами") { ChatFoldersView().environmentObject(model) } }
                 Section("Оформление") {
-                    NavigationLink("Оформление, язык и доступность") { AppearanceSettingsView() }
+                    NavigationLink("Оформление") { AppearanceSettingsView() }
+                }
+                Section("Язык") {
+                    NavigationLink("Язык") { AppearanceSettingsView() }
+                }
+                Section("Звонки") { NavigationLink("Недавние звонки") { RecentCallsView().environmentObject(model) } }
+                Section("Telegram") {
+                    NavigationLink("Мои звезды") { MyStarsView().environmentObject(model) }
+                    NavigationLink("Telegram Premium") { PremiumView().environmentObject(model) }
+                    NavigationLink("Отправить подарок") { GiftView().environmentObject(model) }
                 }
                 Section("Диагностика") {
                     LabeledContent("Клиент", value: model.appVersion)

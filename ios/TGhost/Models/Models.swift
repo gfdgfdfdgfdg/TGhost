@@ -374,6 +374,15 @@ struct TelegramReportOption: Identifiable, Hashable {
     let text: String
 }
 
+struct ChatFolderSummary: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let icon: String
+    let pinnedChatCount: Int
+    let includedChatCount: Int
+    let excludedChatCount: Int
+}
+
 struct TelegramSession: Identifiable {
     let id: Int64
     let isCurrent: Bool
