@@ -32,7 +32,8 @@ jobs:
         working-directory: upstream/Telegram-iOS
         run: git submodule update --init --recursive --depth 1 --jobs 4
       - name: Restore Bazel cache
-        uses: actions/cache@v4
+        id: bazel-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/ghostgram-upstream-cache
           key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
@@ -47,6 +48,12 @@ jobs:
           xcrun metal -v
       - name: Build isolated unsigned official-client candidate
         run: python3 migration/telegram-ios/build_candidate.py
+      - name: Save Bazel cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/ghostgram-upstream-cache
+          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
       - uses: actions/upload-artifact@v4
         with:
           name: GHOSTGRAM-upstream-candidate
