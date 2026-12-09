@@ -1,7 +1,7 @@
 # Known issues
 
 - Unsigned iPhone build, protocol tests, package checks and ARM64 inspection passed in CI; no physical iPhone or authenticated live-account test has been performed. Simulator status is tracked separately and is not physical-device verification.
-- Not a full Telegram client: major media formats, reactions, editing, forwarding, folders, stories, profiles, calls, notifications and privacy API controls remain incomplete.
+- Not a full Telegram client: several media formats, complete reactions/editing/forwarding permission checks, archive/folders, stories, complete profiles/administration, calls, cloud sync, notifications and privacy details remain incomplete. Source-implemented features are not live-account verified.
 - Multiple-account architecture is absent in this checkout despite the initial brief. Preserve existing database before any migration.
 - TDEngine lifecycle/receive thread needs a shared multi-client dispatcher and synchronization audit.
 - Message permissions should use getMessageProperties, not outgoing-only assumptions. Server currently enforces deletion permissions; UI needs precise availability.
@@ -13,5 +13,5 @@
 - TDLib database encryption key remains empty to preserve session compatibility; Keychain-backed migration is not implemented.
 - Legacy plaintext archive file is retained but no longer populated or loaded at startup; explicit user deletion is available.
 - Existing tracked API configuration retained per user's explicit instruction; no new credential values may appear in reports.
-- TDLib, TDLibFramework and Lucide notices are bundled. Transitive binary dependencies (OpenSSL/zlib) still need a full distribution review.
+- TDLib, TDLibFramework, Lucide and Lottie notices are bundled. Transitive binary dependencies (OpenSSL/zlib etc.) still need a full distribution review.
 - Optional simulator authorization smoke did not produce a screenshot. On run 48202215182 iPhone 17 Pro failed data migration/boot (Status=4294967295; terminal Finished); xcodebuild then reported no matching destination. The overall run can still be `success` because this step is `continue-on-error`; it is not counted as simulator verification. No screenshots, accessibility audit, 60/120Hz measurements, or physical-device tests yet.

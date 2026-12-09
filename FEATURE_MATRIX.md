@@ -34,4 +34,4 @@ Implemented-in-source does not mean tested on device. No live-account verificati
 | Theme | Partial | Violet tokens/native tabs; no complete redesign; user requested reference artwork not fully integrated |
 | Ghost Archive/Profile History | Absent | Legacy deleted retention disabled; explicit clear available |
 | Face ID/PIN/secure folders | Absent | No placeholder toggles |
-| Build | Unsigned ARM64 IPA + package checks passed; simulator separate; physical-device/live-account checks pending | GHOSTGRAM 0.2.1 build 5 in progress; see PROJECT_STATE.md |
+| Build | Unsigned ARM64 IPA + package checks passed; simulator separate; physical-device/live-account checks pending | GHOSTGRAM 0.2.1 build 5; see PROJECT_STATE.md |

@@ -8,7 +8,7 @@
 - Add global message/chat/contact search; chat pinned/muted actions.
 - Keep unverified playback/protected-content/server-permission/custom-emoji limitations explicit; no calls/multi-account/full cloud sync fake controls.
 - Add shareable safe chat-list diagnostics; always query cached chats first; broader recovery.
-- Bump build to 5; app code requires CI verification; no real-account verification claimed.
+- Bump build to 5; unsigned ARM64 IPA + protocol/package checks in CI; no real-account verification claimed.
 
 ## 0.2.1 build 4 development
 - Fix main-list loading across repeated TDLib pages (safety bound: 50 pages; explicit error at cap), retain explicit chat-position removals; never erase newer order when an incoming snapshot omits chatListMain; getChats request limit is 500, not a claim that every account has been tested.
