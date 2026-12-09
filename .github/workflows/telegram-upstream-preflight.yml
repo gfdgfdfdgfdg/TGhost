@@ -13,7 +13,7 @@ permissions:
 jobs:
   source-and-toolchain:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/ghostgram-upstream-cache
-          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
+          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}-${{ github.run_id }}
           restore-keys: |
             bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Metal Toolchain

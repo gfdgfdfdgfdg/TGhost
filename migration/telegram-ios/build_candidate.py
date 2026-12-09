@@ -88,6 +88,17 @@ try:
     out.mkdir(exist_ok=True)
     target = out / "GHOSTGRAM-TelegramBase-12.9.3-ARM64.ipa"
     shutil.copyfile(ipa, target)
+    # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
+    # TDLib-only notice file and claim it covers the official client's dependencies.
+    license_names = {"license", "license.txt", "license.md", "copying", "copying.txt", "notice", "notice.txt"}
+    notices = []
+    for path in sorted(source.rglob("*")):
+        if path.is_file() and path.name.lower() in license_names and ".git" not in path.parts:
+            notices.append("\n--- " + str(path.relative_to(source)) + " ---\n" +
+                           path.read_text(encoding="utf-8", errors="replace"))
+    assert notices, "No upstream license notices found"
+    with zipfile.ZipFile(target, "a", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Payload/Telegram.app/ThirdPartyLicenses.txt", "".join(notices))
     with zipfile.ZipFile(target) as z:
         names = set(z.namelist())
         app_prefix = "Payload/Telegram.app/"
