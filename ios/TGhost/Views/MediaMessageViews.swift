@@ -45,6 +45,8 @@ struct StickerView: View {
             if format == "stickerFormatWebm" {
                 VideoMessageView(path: path, maxHeight: size)
                     .frame(width: size, height: size)
+            } else if format == "stickerFormatTgs" {
+                TGSView(path: path)
             } else if let image = ImageCache.shared.image(path: path) {
                 Image(uiImage: image)
                     .resizable()
@@ -56,15 +58,6 @@ struct StickerView: View {
             }
         }
         .frame(width: size, height: size)
-        // TGS rendering requires Lottie; never replace it with a fake sticker.
-        .overlay(alignment: .bottomTrailing) {
-            if format == "stickerFormatTgs" {
-                Text("TGS")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(4)
-            }
-        }
     }
 }
 
