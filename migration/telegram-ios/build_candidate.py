@@ -31,13 +31,22 @@ config.update(bundle_id="com.testlab.tghost.upstream", api_id=api_id[1], api_has
               enable_siri=False, enable_icloud=False)
 config_path.write_text(json.dumps(config))
 os.chmod(config_path, 0o600)
+# Unsigned device archive only: omit missing profiles; Sideloadly signs on installation.
+# The pinned rules_apple device partial otherwise fails even with signing disabled.
+profile_rule = source / "build-system/bazel-rules/rules_apple/apple/internal/partials/provisioning_profile.bzl"
+profile_text = profile_rule.read_text()
+start = profile_text.index("    if not profile_artifact:")
+end = profile_text.index("    # Create intermediate file", start)
+profile_text = profile_text[:start] + "    if not profile_artifact:\n        return struct(bundle_files = [])\n\n" + profile_text[end:]
+profile_rule.write_text(profile_text)
+
 # Use upstream code, only adapt unsigned packaging and branding.
 make_path = source / "build-system/Make/Make.py"
 make = make_path.read_text()
 needle = "    bazel_command_line.invoke_build()"
 assert make.count(needle) == 1, "Upstream build wrapper changed; review patch"
 make = make.replace(needle, '    bazel_command_line.set_disable_provisioning_profiles()\n'
-    '    bazel_command_line.common_build_args += ["--features=-apple.codesign", "--jobs=3"]\n' + needle)
+    '    bazel_command_line.common_build_args += ["--features=disable_legacy_signing", "--jobs=3"]\n' + needle)
 make_path.write_text(make)
 build_path = source / "Telegram/BUILD"
 build_path.write_text(build_path.read_text().replace("<string>Telegram</string>", "<string>GHOSTGRAM</string>"))
