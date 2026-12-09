@@ -14,4 +14,4 @@
 - Legacy plaintext archive file is retained but no longer populated or loaded at startup; explicit user deletion is available.
 - Existing tracked API configuration retained per user's explicit instruction; no new credential values may appear in reports.
 - TDLib, TDLibFramework and Lucide notices are bundled. Transitive binary dependencies (OpenSSL/zlib) still need a full distribution review.
-- No screenshots, accessibility audit, 60/120Hz measurements, simulator or physical-device tests yet.
+- Optional simulator authorization smoke did not produce a screenshot. On run 48202215182 iPhone 17 Pro failed data migration/boot (Status=4294967295; terminal Finished); xcodebuild then reported no matching destination. The overall run can still be `success` because this step is `continue-on-error`; it is not counted as simulator verification. No screenshots, accessibility audit, 60/120Hz measurements, or physical-device tests yet.
