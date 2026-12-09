@@ -1,0 +1,11 @@
+{
+  "repository": "TelegramMessenger/Telegram-iOS",
+  "commit": "4334a025cfdfcbf10ed5d98d5f07914797e7c19f",
+  "app_version": "13.5",
+  "xcode": "27.1",
+  "macos": "27",
+  "source_path": "upstream/Telegram-iOS",
+  "status": "source-integration-only",
+  "legacy_bundle_id": "com.testlab.tghost",
+  "candidate_bundle_id": "com.testlab.tghost.upstream"
+}

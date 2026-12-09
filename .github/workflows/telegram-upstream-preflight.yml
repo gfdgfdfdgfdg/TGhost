@@ -1,0 +1,37 @@
+name: Official Telegram migration preflight
+on:
+  push:
+    branches: [migration/telegram-ios]
+    paths:
+      - "migration/telegram-ios/**"
+      - ".github/workflows/telegram-upstream-preflight.yml"
+      - ".gitmodules"
+      - "upstream/Telegram-iOS"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-and-toolchain:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned official source
+        uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          path: upstream/Telegram-iOS
+          persist-credentials: false
+          submodules: false
+      - name: Check source modules and exact Xcode before native dependency downloads
+        run: python3 migration/telegram-ios/preflight.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telegram-upstream-preflight
+          path: migration/telegram-ios/report.json
+          if-no-files-found: error
+          retention-days: 30
