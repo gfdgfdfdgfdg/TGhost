@@ -13,5 +13,5 @@
 - TDLib database encryption key remains empty to preserve session compatibility; Keychain-backed migration is not implemented.
 - Legacy plaintext archive file is retained but no longer populated or loaded at startup; explicit user deletion is available.
 - Existing tracked API configuration retained per user's explicit instruction; no new credential values may appear in reports.
-- Licensing notices need a complete bundled review before distribution. Lucide source declares ISC; verify upstream notice and include it.
+- TDLib, TDLibFramework and Lucide notices are bundled. Transitive binary dependencies (OpenSSL/zlib) still need a full distribution review.
 - No screenshots, accessibility audit, 60/120Hz measurements, simulator or physical-device tests yet.

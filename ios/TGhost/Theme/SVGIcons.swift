@@ -37,14 +37,14 @@ struct SVGIcon {
                     path.addRect(rect)
                 }
             case .polyline(let points):
-                let values = points.split(separator: ",").compactMap { Double($0).map(CGFloat.init) }
+                let values = points.split(separator: ",").compactMap { Double($0).map { CGFloat($0) } }
                 guard values.count >= 4 else { continue }
                 path.move(to: CGPoint(x: values[0], y: values[1]))
                 for index in stride(from: 2, to: values.count - 1, by: 2) {
                     path.addLine(to: CGPoint(x: values[index], y: values[index + 1]))
                 }
             case .polygon(let points):
-                let values = points.split(separator: ",").compactMap { Double($0).map(CGFloat.init) }
+                let values = points.split(separator: ",").compactMap { Double($0).map { CGFloat($0) } }
                 guard values.count >= 4 else { continue }
                 path.move(to: CGPoint(x: values[0], y: values[1]))
                 for index in stride(from: 2, to: values.count - 1, by: 2) {

@@ -57,6 +57,7 @@ final class AppModel: ObservableObject {
     private var pendingPhone = ""
     private var parametersSent = false
     private var myId: Int64 = 0
+    private var applicationActive = true
     private var typingTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
@@ -164,7 +165,7 @@ final class AppModel: ObservableObject {
 
     func terminateSession(_ id: Int64) {
         guard sessions.contains(where: { $0.id == id && !$0.isCurrent }) else { return }
-        engine.send(["@type": "terminateSession", "session_id": id, "@extra": "terminateSession"])
+        engine.send(["@type": "terminateSession", "session_id": String(id), "@extra": "terminateSession"])
     }
 
     func refresh() {
@@ -240,18 +241,11 @@ final class AppModel: ObservableObject {
         var payload: [String: Any] = [
             "@type": "sendMessage",
             "chat_id": chat.id,
-            "input_message_content": [
-                "@type": "inputMessageText",
-                "text": ["@type": "formattedText", "text": trimmed],
-                "clear_draft": true
-            ],
+            "input_message_content": TDContent.text(trimmed),
             "@extra": request
         ]
         if let reply = replyTarget {
-            payload["reply_to"] = [
-                "@type": "inputMessageReplyToMessage",
-                "message_id": reply.id
-            ]
+            payload["reply_to"] = TDContent.reply(to: reply.id)
         }
         isSending = true
         engine.send(payload)
@@ -275,23 +269,11 @@ final class AppModel: ObservableObject {
         var payload: [String: Any] = [
             "@type": "sendMessage",
             "chat_id": chat.id,
-            "input_message_content": [
-                "@type": "inputMessagePhoto",
-                "photo": [
-                    "@type": "inputPhoto",
-                    "photo": ["@type": "inputFileLocal", "path": url.path],
-                    "width": width,
-                    "height": height
-                ],
-                "caption": ["@type": "formattedText", "text": caption]
-            ],
+            "input_message_content": TDContent.photo(path: url.path, width: width, height: height, caption: caption),
             "@extra": "send:\(chat.id)"
         ]
         if let reply = replyTarget {
-            payload["reply_to"] = [
-                "@type": "inputMessageReplyToMessage",
-                "message_id": reply.id
-            ]
+            payload["reply_to"] = TDContent.reply(to: reply.id)
         }
         isSending = true
         engine.send(payload)
@@ -314,7 +296,7 @@ final class AppModel: ObservableObject {
     }
 
     func userTyping() {
-        guard stage == .ready, let chat = currentChat else { return }
+        guard stage == .ready, applicationActive, let chat = currentChat else { return }
         guard !ghost.effectiveHideTyping else { return }
         let now = Date()
         guard now.timeIntervalSince(lastTypingSent) > 3 else { return }
@@ -369,21 +351,18 @@ final class AppModel: ObservableObject {
         hideOnlineIfNeeded()
     }
 
+    func setApplicationActive(_ active: Bool) {
+        applicationActive = active
+        hideOnlineIfNeeded()
+    }
+
     func hideOnlineIfNeeded() {
         guard stage == .ready else { return }
-        if ghost.effectiveHideOnline {
-            engine.send([
-                "@type": "setOption",
-                "name": "online",
-                "value": ["@type": "optionValueBoolean", "value": false]
-            ])
-        } else {
-            engine.send([
-                "@type": "setOption",
-                "name": "online",
-                "value": ["@type": "optionValueBoolean", "value": true]
-            ])
-        }
+        engine.send([
+            "@type": "setOption",
+            "name": "online",
+            "value": ["@type": "optionValueBoolean", "value": applicationActive]
+        ])
     }
 
     func applyGhostSettings() {
@@ -1182,6 +1161,7 @@ final class AppModel: ObservableObject {
     // MARK: - Прочитано
 
     private func markRead(chatId: Int64) {
+        guard applicationActive, currentChat?.id == chatId else { return }
         locallyReadChats.insert(chatId)
         saveLocalRead()
         if var updated = chatStore[chatId] {

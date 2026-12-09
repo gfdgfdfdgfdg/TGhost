@@ -11,9 +11,7 @@ struct TGhostApp: App {
                 .environmentObject(model)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.hideOnlineIfNeeded()
-            }
+            model.setApplicationActive(phase == .active)
         }
     }
 }

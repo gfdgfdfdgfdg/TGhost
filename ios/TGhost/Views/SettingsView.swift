@@ -24,6 +24,13 @@ struct SettingsView: View {
                     Text("Экспериментальная версия. Мультиаккаунтность, звонки, Stories и push-уведомления пока не реализованы в этой рабочей копии.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("О приложении") {
+                    NavigationLink("Лицензии компонентов") {
+                        ScrollView {
+                            Text(Self.licenses).font(.footnote).textSelection(.enabled).padding()
+                        }.navigationTitle("Лицензии")
+                    }
+                }
                 Section {
                     Button("Выйти из аккаунта", role: .destructive) { confirmLogout = true }
                 } footer: {
@@ -35,6 +42,11 @@ struct SettingsView: View {
                 Button("Выйти", role: .destructive) { model.logout() }
             }
         }
+    }
+    private static var licenses: String {
+        guard let url = Bundle.main.url(forResource: "ThirdPartyLicenses", withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return "Лицензии недоступны" }
+        return text
     }
 }
 
