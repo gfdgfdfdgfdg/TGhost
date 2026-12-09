@@ -5,7 +5,7 @@
 - Multiple-account architecture is absent in this checkout despite the initial brief. Preserve existing database before any migration.
 - TDEngine lifecycle/receive thread needs a shared multi-client dispatcher and synchronization audit.
 - Message permissions should use getMessageProperties, not outgoing-only assumptions. Server currently enforces deletion permissions; UI needs precise availability.
-- No request timeouts; loading controls can wait if TDLib never responds.
+- Requests time out after 45 seconds. A timeout does not prove a mutation failed; automatic resend is intentionally disabled. Some empty/error UI states still need refinement.
 - History no longer discards freshly paginated older messages, but needs a bounded bidirectional window; current in-memory growth is unbounded.
 - File owner registry handles one message per file; shared media files and avatar replacement need stronger cache ownership.
 - Photo conversion/cache loading still occurs on main actor and can cause large-image memory spikes.

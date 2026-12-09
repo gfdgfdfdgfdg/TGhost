@@ -19,7 +19,7 @@ struct SettingsView: View {
                     LabeledContent("Клиент", value: model.appVersion)
                     LabeledContent("Подключение", value: model.connectionText)
                     LabeledContent("iOS", value: model.systemVersion)
-                    LabeledContent("TDLib (зависимость)", value: "1.8.71-96f502d3")
+                    LabeledContent("TDLib", value: model.libraryVersion)
                     LabeledContent("Сборка", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
                     Text("Экспериментальная версия. Мультиаккаунтность, звонки, Stories и push-уведомления пока не реализованы в этой рабочей копии.")
                         .font(.footnote).foregroundStyle(.secondary)

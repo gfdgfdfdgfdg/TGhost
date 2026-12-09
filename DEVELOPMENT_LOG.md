@@ -13,3 +13,4 @@
 ## 2026-12-09
 - CI run 47968002510 passed 11 protocol model checks and failed iOS compilation on two ambiguous CGFloat.init references in the inherited SVG renderer. Replaced with explicit conversion closures.
 - Added typed content constructors with five payload checks, bundled licenses, scene-aware presence, and an optional simulator authorization screenshot step.
+- Pinned td_json_client.h confirms authorization updates require an initial request. Added getOption(version) bootstrap, ordered callback delivery and request deadline/duplicate-response regression checks.

@@ -37,6 +37,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var selectedContactChat: ChatSummary?
     @Published private(set) var sessions: [TelegramSession] = []
     @Published private(set) var sessionsLoaded = false
+    @Published private(set) var libraryVersion = "Ожидание TDLib"
     private var contactIds: Set<Int64> = []
 
     let ghost = GhostSettings.shared
@@ -77,10 +78,10 @@ final class AppModel: ObservableObject {
         loadLocalRead()
         deletedCount = 0
         engine.onUpdate = { [weak self] update in
-            Task { @MainActor in self?.handle(update) }
+            DispatchQueue.main.async { self?.handle(update) }
         }
         engine.onResult = { [weak self] extra, result in
-            Task { @MainActor in self?.handleResult(extra, result) }
+            DispatchQueue.main.async { self?.handleResult(extra, result) }
         }
         engine.start()
     }
@@ -667,6 +668,10 @@ final class AppModel: ObservableObject {
             return
         }
 
+        if extra == "library:version" {
+            libraryVersion = result.string("value")
+            return
+        }
         if extra == "contacts" {
             contactIds = Set(result.int64Array("user_ids"))
             contacts = contactIds.compactMap { userCache[$0] }.sorted { $0.displayName < $1.displayName }
@@ -795,7 +800,8 @@ final class AppModel: ObservableObject {
 
         let incoming = result.array("messages").compactMap { json -> MessageItem? in
             var item = MessageItem.from(json, chatId: chatId)
-            item?.senderName = name(for: item?.senderId)
+            let senderId = item?.senderId
+            item?.senderName = name(for: senderId)
             return item
         }
 
@@ -1301,3 +1307,4 @@ enum ChatFolder: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+
