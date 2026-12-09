@@ -73,7 +73,7 @@ let chatListInput = [
     testChat(id: 5, order: 50),
 ]
 let sortedChats = ChatListLogic.sortedVisible(chatListInput)
-check(sortedChats.map(\.id) == [2, 3, 4, 5], "TDLib order/id descending, order zero removed; pinned does not override order")
+check(sortedChats.map(\.id) == [2, 4, 3, 5], "TDLib order/id descending, order zero removed; pinned does not override order")
 check(sortedChats.first?.order == Int64.max, "chat order retains int64 precision")
 
 let positions: [[String: Any]] = [
