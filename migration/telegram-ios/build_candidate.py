@@ -86,12 +86,25 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "GHOSTGRAM-upstream-candidate.ipa"
+    target = out / "GHOSTGRAM-TelegramBase-12.9.3-ARM64.ipa"
     shutil.copyfile(ipa, target)
     with zipfile.ZipFile(target) as z:
-        info = plistlib.loads(z.read("Payload/Telegram.app/Info.plist"))
+        names = set(z.namelist())
+        app_prefix = "Payload/Telegram.app/"
+        assert app_prefix + "Info.plist" in names, "Missing app Info.plist"
+        info = plistlib.loads(z.read(app_prefix + "Info.plist"))
         assert info["CFBundleIdentifier"] == "com.testlab.tghost.upstream"
         assert info["CFBundleDisplayName"] == "GHOSTGRAM"
+        assert info.get("CFBundleShortVersionString")
+        assert info.get("CFBundleVersion")
+        assert info.get("MinimumOSVersion")
+        executable = info.get("CFBundleExecutable", "Telegram")
+        assert app_prefix + executable in names, "Missing app executable"
+        assert app_prefix + "Assets.car" in names, "Missing asset catalog"
+        assert any(name.startswith(app_prefix + "Frameworks/") for name in names), "Missing embedded frameworks"
+        assert app_prefix + "ThirdPartyLicenses.txt" in names or any(
+            name.endswith("ThirdPartyLicenses.txt") for name in names
+        ), "Missing third-party licenses"
     (out / "SHA256.txt").write_text(hashlib.sha256(target.read_bytes()).hexdigest() + "  " + target.name + "\n")
 finally:
     config_path.unlink(missing_ok=True)
