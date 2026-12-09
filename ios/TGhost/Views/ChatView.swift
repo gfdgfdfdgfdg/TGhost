@@ -95,8 +95,13 @@ struct ChatView: View {
                         MessageBubble(message: message)
                             .id(message.id)
                             .onTapGesture {
-                                if let path = message.photoPath { viewingPhoto = path }
-                                else if message.photoFileId != nil { model.downloadPhoto(message) }
+                                if message.kind == .photo {
+                                    if let path = message.photoPath ?? message.mediaPath { viewingPhoto = path }
+                                    else { model.downloadMedia(message) }
+                                } else if message.mediaPath == nil,
+                                          message.mediaFileId != nil || message.photoFileId != nil {
+                                    model.downloadMedia(message)
+                                }
                             }
                             .contextMenu {
                                 Button("Ответить", systemImage: "arrowshape.turn.up.left") {
@@ -132,6 +137,9 @@ struct ChatView: View {
             }
             .disabled(photoLoading || model.isSending)
             .accessibilityLabel("Отправить фотографию")
+            SendDocumentButton { model.sendDocument($0) }
+                .disabled(model.isSending)
+                .frame(width: 32, height: 44)
             TextField("Сообщение", text: $draft, axis: .vertical)
                 .focused($composerFocused)
                 .lineLimit(1...5)
@@ -182,24 +190,84 @@ struct ChatView: View {
 
 struct MessageBubble: View {
     let message: MessageItem
+    @EnvironmentObject private var model: AppModel
+
+    @ViewBuilder
+    private var messageMedia: some View {
+        switch message.kind {
+        case .photo:
+            if let path = message.photoPath ?? message.mediaPath {
+                LocalImage(path: path, contentMode: .fit)
+                    .frame(maxWidth: 260, maxHeight: 300)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            } else {
+                Label("Нажмите, чтобы загрузить фото", systemImage: "photo").font(.caption)
+            }
+        case .video, .animation, .videoNote:
+            if let path = message.mediaPath {
+                VideoMessageView(path: path, maxHeight: message.kind == .videoNote ? 240 : 300)
+                    .frame(maxWidth: message.kind == .videoNote ? 240 : 280)
+            } else if let path = message.thumbnailPath ?? message.photoPath {
+                LocalImage(path: path, contentMode: .fit).frame(maxWidth: 260, maxHeight: 300)
+            } else {
+                Label("Нажмите, чтобы загрузить видео", systemImage: "video").font(.caption)
+            }
+        case .sticker:
+            if let path = message.mediaPath {
+                StickerView(path: path, format: message.stickerFormat, emoji: message.stickerEmoji)
+            } else if let path = message.thumbnailPath {
+                LocalImage(path: path, contentMode: .fit).frame(width: 180, height: 180)
+            } else {
+                Text(message.stickerEmoji.isEmpty ? "Стикер" : message.stickerEmoji + " Стикер").font(.caption)
+            }
+        case .voice, .audio:
+            if let path = message.mediaPath {
+                VoiceMessageView(path: path, duration: message.duration, title: message.fileName)
+            } else {
+                Button { model.downloadMedia(message) } label: {
+                    Label(message.kind == .voice ? "Голосовое: загрузить" : "Аудио: загрузить", systemImage: "waveform")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+            }
+        case .document:
+            if let path = message.mediaPath {
+                DocumentMessageView(path: path, fileName: message.fileName, mimeType: message.mimeType)
+            } else {
+                Button { model.downloadMedia(message) } label: {
+                    Label(message.fileName.isEmpty ? "Документ" : message.fileName, systemImage: "doc")
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+            }
+        default:
+            EmptyView()
+        }
+    }
 
     var body: some View {
         HStack {
             if message.isOutgoing { Spacer(minLength: 50) }
 
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
-                if let path = message.photoPath {
-                    LocalImage(path: path, contentMode: .fit).frame(maxWidth: 260, maxHeight: 300).clipShape(RoundedRectangle(cornerRadius: 12))
-                } else if message.kind == .photo {
-                    Label("Нажмите, чтобы загрузить фото", systemImage: "photo").font(.caption)
-                }
+                messageMedia
                 if let preview = message.replyPreview {
                     Text("↪ " + preview).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                 }
-                Text(message.text.isEmpty ? (message.kind == .photo ? "" : "Неподдерживаемое сообщение") : message.text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(message.isOutgoing ? Palette.obsidian : Palette.softWhite)
-                    .fixedSize(horizontal: false, vertical: true)
+                if message.text.isEmpty {
+                    if message.kind != .photo {
+                        Text("Неподдерживаемое сообщение")
+                            .font(.system(size: 14))
+                            .foregroundStyle(message.isOutgoing ? Palette.obsidian : Palette.softWhite)
+                    }
+                } else {
+                    FormattedTextView(
+                        text: message.text,
+                        entities: message.formattedEntities,
+                        color: message.isOutgoing ? Palette.obsidian : Palette.softWhite
+                    )
+                }
 
                 HStack(spacing: 4) {
                     if message.isEdited { Text("изм.").font(.caption2) }

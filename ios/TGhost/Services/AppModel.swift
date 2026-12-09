@@ -54,6 +54,7 @@ final class AppModel: ObservableObject {
     private var pendingTexts: [String: (chatId: Int64, text: String)] = [:]
     private var pendingTextByMessageId: [Int64: TextSendReceipt] = [:]
     @Published var replyTarget: ReplyTarget?
+    @Published private(set) var customEmojiPaths: [Int64: String] = [:]
     @Published private(set) var contacts: [UserProfile] = []
     @Published private(set) var contactsLoaded = false
     @Published private(set) var selectedContactChat: ChatSummary?
@@ -85,6 +86,8 @@ final class AppModel: ObservableObject {
     private var fileOwners: [Int: (chatId: Int64, messageId: Int64)] = [:]
     private var chatPhotoOwners: [Int: Int64] = [:]
     private var userPhotoOwners: [Int: Int64] = [:]
+    private var customEmojiFileOwners: [Int: Int64] = [:]
+    private var requestedCustomEmoji: Set<Int64> = []
     private var openedChatId: Int64?
     private var chatDrafts: [String: String] = [:]
     private var pendingPhone = ""
@@ -301,6 +304,10 @@ final class AppModel: ObservableObject {
         var payload: [String: Any] = [
             "@type": "sendMessage",
             "chat_id": targetChatId,
+            "topic_id": NSNull(),
+            "reply_to": NSNull(),
+            "options": NSNull(),
+            "reply_markup": NSNull(),
             "input_message_content": TDContent.text(trimmed),
             "@extra": request
         ]
@@ -310,6 +317,26 @@ final class AppModel: ObservableObject {
         isSending = true
         engine.send(payload)
         if currentChat?.id == targetChatId { replyTarget = nil }
+    }
+
+    func sendDocument(_ url: URL, caption: String = "") {
+        guard let chat = currentChat else { return }
+        let request = "send:\(chat.id):\(UUID().uuidString)"
+        var payload: [String: Any] = [
+            "@type": "sendMessage",
+            "chat_id": chat.id,
+            "input_message_content": TDContent.document(
+                path: url.path,
+                fileName: url.lastPathComponent,
+                mimeType: "",
+                caption: caption
+            ),
+            "@extra": request
+        ]
+        if let reply = replyTarget { payload["reply_to"] = TDContent.reply(to: reply.id) }
+        isSending = true
+        engine.send(payload)
+        replyTarget = nil
     }
 
     func sendPhoto(_ data: Data, caption: String = "") {
@@ -350,8 +377,12 @@ final class AppModel: ObservableObject {
         ])
     }
 
-    func downloadPhoto(_ item: MessageItem) {
-        guard let fileId = item.photoFileId else { return }
+    func downloadPhoto(_ item: MessageItem) { downloadMedia(item) }
+
+    func downloadMedia(_ item: MessageItem) {
+        let fileId = item.mediaFileId ?? item.photoFileId
+        guard let fileId else { return }
+        fileOwners[fileId] = (item.chatId, item.id)
         downloadFile(fileId, chatId: item.chatId)
     }
 
@@ -366,6 +397,30 @@ final class AppModel: ObservableObject {
             "chat_id": chat.id,
             "action": ["@type": "chatActionTyping"]
         ])
+    }
+
+    func requestCustomEmoji(_ ids: [Int64]) {
+        let pending = Set(ids.filter { $0 > 0 && customEmojiPaths[$0] == nil && !requestedCustomEmoji.contains($0) })
+        guard !pending.isEmpty else { return }
+        requestedCustomEmoji.formUnion(pending)
+        let batch = Array(pending.prefix(200))
+        engine.send([
+            "@type": "getCustomEmojiStickers",
+            "custom_emoji_ids": batch.map(String.init),
+            "@extra": "customEmoji"
+        ])
+    }
+
+    private func registerMedia(for item: MessageItem, chatId: Int64, autoDownload: Bool) {
+        let fileIds = [item.photoFileId, item.mediaFileId, item.thumbnailFileId].compactMap { $0 }.filter { $0 > 0 }
+        for fileId in Set(fileIds) { fileOwners[fileId] = (chatId, item.id) }
+        if let thumbnailFileId = item.thumbnailFileId, thumbnailFileId > 0 {
+            downloadFile(thumbnailFileId, chatId: chatId)
+        }
+        let shouldDownload = autoDownload || item.kind == .sticker || item.kind == .photo
+        if shouldDownload, let fileId = item.mediaFileId ?? item.photoFileId, fileId > 0 {
+            downloadFile(fileId, chatId: chatId)
+        }
     }
 
     // MARK: - Поиск
@@ -535,12 +590,7 @@ final class AppModel: ObservableObject {
             if item.chatId != currentChat?.id {
                 locallyReadChats.remove(item.chatId)
             }
-            if let fileId = item.photoFileId {
-                fileOwners[fileId] = (item.chatId, item.id)
-                if ghost.autoDownloadMedia {
-                    downloadFile(fileId, chatId: item.chatId)
-                }
-            }
+            registerMedia(for: item, chatId: item.chatId, autoDownload: ghost.autoDownloadMedia)
             bumpChat(with: item)
             sendTypingReadIfNeeded(chatId: item.chatId)
 
@@ -567,10 +617,7 @@ final class AppModel: ObservableObject {
             insertMessage(item, replacing: oldId)
             isSending = false
             bumpChat(with: item)
-            if let fileId = item.photoFileId {
-                fileOwners[fileId] = (item.chatId, item.id)
-                downloadFile(fileId, chatId: item.chatId)
-            }
+            registerMedia(for: item, chatId: item.chatId, autoDownload: true)
 
         case "updateMessageSendFailed":
             let oldId = update.int64("old_message_id")
@@ -781,6 +828,19 @@ final class AppModel: ObservableObject {
         }
         if extra == "terminateSession" { loadSessions(); return }
 
+        if extra == "customEmoji" {
+            for sticker in result.array("stickers") {
+                let fullType = sticker.dict("full_type") ?? [:]
+                guard fullType.string("@type") == "stickerFullTypeCustomEmoji" else { continue }
+                let customEmojiId = fullType.int64("custom_emoji_id")
+                let fileId = (sticker.dict("sticker") ?? [:]).int("id")
+                guard customEmojiId > 0, fileId > 0 else { continue }
+                customEmojiFileOwners[fileId] = customEmojiId
+                downloadFile(fileId, chatId: 0)
+            }
+            return
+        }
+
         if extra.hasPrefix("file:") {
             handleFile(["file": result])
             return
@@ -843,10 +903,7 @@ final class AppModel: ObservableObject {
             }
             insertMessage(item)
             bumpChat(with: item)
-            if let fileId = item.photoFileId {
-                fileOwners[fileId] = (chatId, item.id)
-                downloadFile(fileId, chatId: chatId)
-            }
+            registerMedia(for: item, chatId: chatId, autoDownload: true)
             return
         }
 
@@ -992,12 +1049,7 @@ final class AppModel: ObservableObject {
         }
 
         for item in incoming {
-            if let fileId = item.photoFileId {
-                fileOwners[fileId] = (chatId, item.id)
-                if ghost.autoDownloadMedia {
-                    downloadFile(fileId, chatId: chatId)
-                }
-            }
+            registerMedia(for: item, chatId: chatId, autoDownload: ghost.autoDownloadMedia)
             ensureUser(item.senderId)
         }
 
@@ -1051,11 +1103,22 @@ final class AppModel: ObservableObject {
 
         if let owner = fileOwners[fileId] {
             mutateMessage(chatId: owner.chatId, messageId: owner.messageId) { item in
-                item.photoPath = path
+                if item.photoFileId == fileId {
+                    item.photoPath = path
+                    if item.kind == .photo { item.mediaPath = path }
+                }
+                if item.mediaFileId == fileId {
+                    item.mediaPath = path
+                    if item.kind == .photo { item.photoPath = path }
+                }
+                if item.thumbnailFileId == fileId { item.thumbnailPath = path }
             }
         }
         if let chatId = chatPhotoOwners[fileId] {
             mutateChat(chatId) { $0.photoPath = path }
+        }
+        if let customEmojiId = customEmojiFileOwners[fileId] {
+            customEmojiPaths[customEmojiId] = path
         }
         if let userId = userPhotoOwners[fileId] {
             if var user = userCache[userId] {
@@ -1230,8 +1293,17 @@ final class AppModel: ObservableObject {
 
     private func insertMessage(_ item: MessageItem, replacing oldId: Int64? = nil) {
         var store = historyStore[item.chatId] ?? []
+        let existing = store.first { $0.id == item.id || $0.id == oldId }
+        var inserted = item
+        if let existing {
+            inserted.photoPath = item.photoPath ?? existing.photoPath
+            inserted.mediaPath = item.mediaPath ?? existing.mediaPath
+            inserted.thumbnailPath = item.thumbnailPath ?? existing.thumbnailPath
+            inserted.replyPreview = item.replyPreview ?? existing.replyPreview
+            inserted.replySender = item.replySender ?? existing.replySender
+        }
         store.removeAll { $0.id == item.id || ($0.id == oldId) }
-        store.append(item)
+        store.append(inserted)
         store.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
         historyStore[item.chatId] = store
         if currentChat?.id == item.chatId {
@@ -1247,6 +1319,8 @@ final class AppModel: ObservableObject {
             let existing = store[index]
             item.isDeleted = existing.isDeleted
             item.photoPath = existing.photoPath ?? item.photoPath
+            item.mediaPath = existing.mediaPath ?? item.mediaPath
+            item.thumbnailPath = existing.thumbnailPath ?? item.thumbnailPath
             item.senderId = item.senderId ?? existing.senderId
             item.senderName = item.senderName ?? existing.senderName
             item.canSave = existing.canSave
@@ -1262,10 +1336,7 @@ final class AppModel: ObservableObject {
             store[index] = item
             historyStore[chatId] = store
             if currentChat?.id == chatId { publishMessages(chatId: chatId) }
-            if let fileId = item.photoFileId {
-                fileOwners[fileId] = (chatId, messageId)
-                if ghost.autoDownloadMedia { downloadFile(fileId, chatId: chatId) }
-            }
+            registerMedia(for: item, chatId: chatId, autoDownload: ghost.autoDownloadMedia)
         }
     }
 
@@ -1404,7 +1475,9 @@ final class AppModel: ObservableObject {
         case .text: return item.text
         case .photo: return item.text.isEmpty ? "📷 Фото" : "📷 \(item.text)"
         case .video: return item.text.isEmpty ? "🎬 Видео" : "🎬 \(item.text)"
+        case .videoNote: return "🎬 Видеосообщение"
         case .voice: return "🎤 Голосовое"
+        case .audio: return item.text.isEmpty ? "🎵 Аудио" : "🎵 \(item.text)"
         case .sticker: return item.text
         case .document: return "📎 \(item.text)"
         case .animation: return "GIF"

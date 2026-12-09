@@ -58,11 +58,13 @@ struct ChatSummary: Identifiable, Hashable {
 struct MessageItem: Identifiable, Hashable {
     enum Kind: String, Codable {
         case text, photo, video, voice, sticker, document, animation, poll, location, call, other
+        case audio, videoNote
     }
 
     let id: Int64
     let chatId: Int64
     var text: String
+    var formattedEntities: [FormattedEntity] = []
     var isOutgoing: Bool
     var date: Date
     var kind: Kind
@@ -77,6 +79,15 @@ struct MessageItem: Identifiable, Hashable {
     var photoPath: String?
     var photoWidth: Int = 0
     var photoHeight: Int = 0
+    var mediaFileId: Int?
+    var mediaPath: String?
+    var thumbnailFileId: Int?
+    var thumbnailPath: String?
+    var fileName: String = ""
+    var mimeType: String = ""
+    var duration: Int = 0
+    var stickerFormat: String = ""
+    var stickerEmoji: String = ""
     var isEdited: Bool = false
     var isUnread: Bool = false
     var isPending: Bool = false
@@ -123,9 +134,11 @@ struct MessageItem: Identifiable, Hashable {
         // Read state comes from chat.last_read_outbox_message_id, not is_read.
         item.canSave = json.bool("can_be_saved")
         item.isUnread = item.isOutgoing
+        item.formattedEntities = formattedEntities(from: content, type: contentType)
         let sending = json.dict("sending_state")?.string("@type")
         item.isPending = sending == "messageSendingStatePending"
         item.sendFailed = sending == "messageSendingStateFailed"
+        applyMedia(to: &item, content: content, type: contentType)
         return item
     }
 
@@ -138,6 +151,8 @@ struct MessageItem: Identifiable, Hashable {
         case "messageSticker": return .sticker
         case "messageDocument": return .document
         case "messageAnimation": return .animation
+        case "messageAudio": return .audio
+        case "messageVideoNote": return .videoNote
         case "messagePoll": return .poll
         case "messageLocation", "messageVenue": return .location
         case "messageCall": return .call
@@ -176,6 +191,99 @@ struct MessageItem: Identifiable, Hashable {
             return "Неподдерживаемое сообщение"
         default:
             return ""
+        }
+    }
+
+    private static func formattedText(from content: [String: Any], type: String) -> [String: Any] {
+        if type == "messageText" { return content.dict("text") ?? [:] }
+        let captionTypes = ["messagePhoto", "messageVideo", "messageAnimation", "messageAudio", "messageDocument", "messageVoiceNote", "messageVideoNote"]
+        if captionTypes.contains(type) { return content.dict("caption") ?? [:] }
+        return [:]
+    }
+
+    private static func formattedEntities(from content: [String: Any], type: String) -> [FormattedEntity] {
+        let formatted = formattedText(from: content, type: type)
+        return formatted.array("entities").compactMap { json in
+            let entityType = json.dict("type") ?? [:]
+            let offset = json.int("offset")
+            let length = json.int("length")
+            guard offset >= 0, length > 0 else { return nil }
+            return FormattedEntity(
+                offset: offset,
+                length: length,
+                type: entityType.string("@type"),
+                url: entityType.string("url"),
+                userId: entityType.int64("user_id"),
+                customEmojiId: entityType.int64("custom_emoji_id"),
+                language: entityType.string("language")
+            )
+        }
+    }
+
+    private static func fileId(in json: [String: Any], key: String) -> Int? {
+        guard let file = json.dict(key) else { return nil }
+        let id = file.int("id")
+        return id > 0 ? id : nil
+    }
+
+    private static func thumbnailFileId(in json: [String: Any], key: String = "thumbnail") -> Int? {
+        guard let thumbnail = json.dict(key) else { return nil }
+        return fileId(in: thumbnail, key: "file")
+    }
+
+    private static func applyMedia(to item: inout MessageItem, content: [String: Any], type: String) {
+        switch type {
+        case "messagePhoto":
+            item.mediaFileId = item.photoFileId
+            let sizes = (content.dict("photo") ?? [:]).array("sizes")
+            if let smallest = sizes.first { item.thumbnailFileId = (smallest.dict("photo") ?? [:]).int("id") }
+        case "messageVideo":
+            let media = content.dict("video") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "video")
+            item.thumbnailFileId = thumbnailFileId(in: media)
+            item.fileName = media.string("file_name")
+            item.mimeType = media.string("mime_type")
+            item.duration = media.int("duration")
+        case "messageAnimation":
+            let media = content.dict("animation") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "animation")
+            item.thumbnailFileId = thumbnailFileId(in: media)
+            item.fileName = media.string("file_name")
+            item.mimeType = media.string("mime_type")
+            item.duration = media.int("duration")
+        case "messageAudio":
+            let media = content.dict("audio") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "audio")
+            item.thumbnailFileId = thumbnailFileId(in: media, key: "album_cover_thumbnail")
+            item.fileName = media.string("file_name")
+            item.mimeType = media.string("mime_type")
+            item.duration = media.int("duration")
+        case "messageDocument":
+            let media = content.dict("document") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "document")
+            item.thumbnailFileId = thumbnailFileId(in: media)
+            item.fileName = media.string("file_name")
+            item.mimeType = media.string("mime_type")
+        case "messageVoiceNote":
+            let media = content.dict("voice_note") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "voice")
+            item.mimeType = media.string("mime_type")
+            item.duration = media.int("duration")
+        case "messageVideoNote":
+            let media = content.dict("video_note") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "video")
+            item.thumbnailFileId = thumbnailFileId(in: media)
+            item.duration = media.int("duration")
+        case "messageSticker":
+            let media = content.dict("sticker") ?? [:]
+            item.mediaFileId = fileId(in: media, key: "sticker")
+            item.thumbnailFileId = thumbnailFileId(in: media)
+            item.stickerFormat = media.string("format")
+            item.stickerEmoji = media.string("emoji")
+            item.photoWidth = media.int("width")
+            item.photoHeight = media.int("height")
+        default:
+            break
         }
     }
 
@@ -241,6 +349,16 @@ struct TelegramSession: Identifiable {
 }
 
 // MARK: - Ответ на сообщение
+
+struct FormattedEntity: Hashable {
+    var offset: Int
+    var length: Int
+    var type: String
+    var url: String = ""
+    var userId: Int64 = 0
+    var customEmojiId: Int64 = 0
+    var language: String = ""
+}
 
 struct ReplyTarget: Identifiable, Equatable {
     let id: Int64
