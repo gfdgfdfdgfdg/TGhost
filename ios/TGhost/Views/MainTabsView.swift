@@ -47,6 +47,9 @@ struct GhostCenterView: View {
 struct ContactsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var path: [ChatSummary] = []
+    @State private var addingContact = false
+    @State private var profileUserId: Int64?
+
     var body: some View {
         NavigationStack(path: $path) {
             List(model.contacts) { user in
@@ -59,16 +62,30 @@ struct ContactsView: View {
                         }
                     }
                 }
+                .contextMenu {
+                    Button("Профиль", systemImage: "person.crop.circle") { profileUserId = user.id }
+                    Button("Написать", systemImage: "message") { model.openContact(user) }
+                }
             }
             .overlay {
                 if model.contacts.isEmpty {
                     if model.contactsLoaded {
-                        ContentUnavailableView("Нет контактов", systemImage: "person.2", description: Text("Здесь появятся контакты вашего аккаунта Telegram."))
+                        ContentUnavailableView("Нет контактов", systemImage: "person.2", description: Text("Добавьте контакт или найдите пользователя Telegram."))
                     } else { ProgressView("Загрузка контактов…") }
                 }
             }
             .navigationTitle("Контакты")
             .navigationDestination(for: ChatSummary.self) { ChatView(chat: $0) }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { addingContact = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("Добавить контакт")
+                }
+            }
+            .sheet(isPresented: $addingContact) { AddContactView().environmentObject(model) }
+            .sheet(isPresented: Binding(get: { profileUserId != nil }, set: { if !$0 { profileUserId = nil } })) {
+                if let profileUserId { ProfileView(userId: profileUserId).environmentObject(model) }
+            }
             .task { model.loadContacts() }
             .refreshable { model.loadContacts() }
             .onChange(of: model.selectedContactChat) { _, chat in

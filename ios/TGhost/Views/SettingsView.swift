@@ -8,12 +8,19 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Мой аккаунт") {
+                    if let photoPath = model.profile.photoPath { LocalImage(path: photoPath, contentMode: .fill).frame(width: 48, height: 48).clipShape(Circle()) }
                     LabeledContent("Имя", value: model.profile.displayName)
                     if !model.profile.username.isEmpty { LabeledContent("Username", value: "@" + model.profile.username) }
+                    NavigationLink("Мой профиль") { ProfileView(userId: model.myUserId, isOwn: true).environmentObject(model) }
                     NavigationLink("Активные сессии") { SessionsView() }
                 }
-                Section("Данные") {
-                    Toggle("Загружать фотографии автоматически", isOn: $preferences.autoDownloadMedia)
+                Section("Конфиденциальность") {
+                    NavigationLink("Настройки конфиденциальности") { PrivacySettingsView().environmentObject(model) }
+                    NavigationLink("Заблокированные пользователи") { BlockedUsersView().environmentObject(model) }
+                }
+                Section("Данные и память") {
+                    Toggle("Загружать медиа автоматически", isOn: $preferences.autoDownloadMedia)
+                    NavigationLink("Хранилище TDLib") { StorageSettingsView().environmentObject(model) }
                 }
                 Section("Диагностика") {
                     LabeledContent("Клиент", value: model.appVersion)

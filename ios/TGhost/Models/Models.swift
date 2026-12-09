@@ -307,6 +307,16 @@ struct UserProfile: Equatable, Identifiable {
     var phone: String = ""
     var photoFileId: Int?
     var photoPath: String?
+    var bio: String = ""
+    var isContact: Bool = false
+    var isMutualContact: Bool = false
+    var isVerified: Bool = false
+    var isPremium: Bool = false
+    var isBlocked: Bool = false
+    var canBeCalled: Bool = false
+    var supportsVideoCalls: Bool = false
+    var commonChatCount: Int = 0
+    var personalChatId: Int64 = 0
 
     var displayName: String {
         let combined = "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces)
@@ -318,6 +328,15 @@ struct UserProfile: Equatable, Identifiable {
         return String(words.compactMap { $0.first }).uppercased()
     }
 
+    mutating func applyFullInfo(_ json: [String: Any]) {
+        bio = (json.dict("bio") ?? [:]).string("text")
+        isBlocked = (json.dict("block_list") ?? [:]).string("@type") == "blockListMain"
+        canBeCalled = json.bool("can_be_called")
+        supportsVideoCalls = json.bool("supports_video_calls")
+        commonChatCount = json.int("group_in_common_count")
+        personalChatId = json.int64("personal_chat_id")
+    }
+
     static func from(_ json: [String: Any]) -> UserProfile {
         let photo = (json.dict("profile_photo") ?? [:])
         let fileId = (photo.dict("small") ?? [:]).int("id")
@@ -327,7 +346,11 @@ struct UserProfile: Equatable, Identifiable {
             lastName: json.string("last_name"),
             username: ((json.dict("usernames") ?? [:])["active_usernames"] as? [String])?.first ?? json.string("username"),
             phone: json.string("phone_number"),
-            photoFileId: fileId > 0 ? fileId : nil
+            photoFileId: fileId > 0 ? fileId : nil,
+            isContact: json.bool("is_contact"),
+            isMutualContact: json.bool("is_mutual_contact"),
+            isVerified: (json.dict("verification_status") ?? [:]).bool("is_verified"),
+            isPremium: json.bool("is_premium")
         )
     }
 }

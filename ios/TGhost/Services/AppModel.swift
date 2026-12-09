@@ -18,6 +18,44 @@ enum ChatListState: Equatable {
     case offline
 }
 
+struct PrivacySettingInfo: Identifiable {
+    let key: String
+    let type: String
+    let title: String
+    let id: String
+}
+
+enum PrivacySettingsCatalog {
+    static let all: [PrivacySettingInfo] = [
+        PrivacySettingInfo(key: "status", type: "userPrivacySettingShowStatus", title: "Кто видит мой статус", id: "status"),
+        PrivacySettingInfo(key: "photo", type: "userPrivacySettingShowProfilePhoto", title: "Кто видит фото профиля", id: "photo"),
+        PrivacySettingInfo(key: "phone", type: "userPrivacySettingShowPhoneNumber", title: "Кто видит номер телефона", id: "phone"),
+        PrivacySettingInfo(key: "bio", type: "userPrivacySettingShowBio", title: "Кто видит bio", id: "bio"),
+        PrivacySettingInfo(key: "calls", type: "userPrivacySettingAllowCalls", title: "Кто может звонить", id: "calls"),
+        PrivacySettingInfo(key: "peerToPeer", type: "userPrivacySettingAllowPeerToPeerCalls", title: "Peer-to-peer звонки", id: "peerToPeer"),
+        PrivacySettingInfo(key: "invites", type: "userPrivacySettingAllowChatInvites", title: "Кто может добавлять в группы", id: "invites"),
+        PrivacySettingInfo(key: "findingByPhone", type: "userPrivacySettingAllowFindingByPhoneNumber", title: "Поиск по номеру телефона", id: "findingByPhone"),
+        PrivacySettingInfo(key: "forwarded", type: "userPrivacySettingShowLinkInForwardedMessages", title: "Ссылка на аккаунт в пересылках", id: "forwarded"),
+        PrivacySettingInfo(key: "birthdate", type: "userPrivacySettingShowBirthdate", title: "Кто видит дату рождения", id: "birthdate"),
+    ]
+}
+
+enum PrivacyLevel: String, CaseIterable, Identifiable {
+    case everyone
+    case contacts
+    case nobody
+    case custom
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .everyone: return "Все"
+        case .contacts: return "Мои контакты"
+        case .nobody: return "Никто"
+        case .custom: return "Индивидуально"
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum Stage: Equatable {
@@ -40,6 +78,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var messages: [MessageItem] = []
     @Published private(set) var currentChat: ChatSummary?
     @Published private(set) var profile = UserProfile()
+    @Published private(set) var viewedProfile: UserProfile?
+    @Published private(set) var viewedProfileLoading = false
+    @Published private(set) var viewedProfileError: String?
+    @Published private(set) var privacyLevels: [String: PrivacyLevel] = [:]
+    @Published private(set) var blockedUsers: [UserProfile] = []
     @Published private(set) var searchResults: [ChatSummary] = []
     @Published private(set) var deletedCount = 0
     @Published private(set) var connectionText = "Подключение…"
@@ -62,6 +105,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var sessionsLoaded = false
     @Published private(set) var libraryVersion = "Ожидание TDLib"
     private var contactIds: Set<Int64> = []
+
+    var myUserId: Int64 { myId }
 
     var chatListState: ChatListState {
         if !chats.isEmpty { return .ready }
@@ -88,6 +133,9 @@ final class AppModel: ObservableObject {
     private var userPhotoOwners: [Int: Int64] = [:]
     private var customEmojiFileOwners: [Int: Int64] = [:]
     private var requestedCustomEmoji: Set<Int64> = []
+    private var notificationSettingsStore: [Int64: [String: Any]] = [:]
+    private var viewedProfileId: Int64?
+    private var storageContinuations: [String: CheckedContinuation<String, Never>] = [:]
     private var openedChatId: Int64?
     private var chatDrafts: [String: String] = [:]
     private var pendingPhone = ""
@@ -204,6 +252,166 @@ final class AppModel: ObservableObject {
                      "force": false, "@extra": "contactChat"])
     }
 
+    func openUserProfile(_ id: Int64) {
+        guard id > 0 else { return }
+        viewedProfileId = id
+        viewedProfile = userCache[id]
+        viewedProfileLoading = true
+        viewedProfileError = nil
+        engine.send(["@type": "getUser", "user_id": id, "@extra": "profile:\(id)"])
+        engine.send(["@type": "getUserFullInfo", "user_id": id, "@extra": "profileFull:\(id)"])
+        if let fileId = viewedProfile?.photoFileId, viewedProfile?.photoPath == nil {
+            userPhotoOwners[fileId] = id
+            downloadFile(fileId, chatId: 0)
+        }
+    }
+
+    func openPrivateChatWithUser(_ id: Int64) {
+        guard id > 0 else { return }
+        selectedContactChat = nil
+        engine.send(["@type": "createPrivateChat", "user_id": id, "force": false, "@extra": "contactChat"])
+    }
+
+    func loadPrivacySettings() {
+        for setting in PrivacySettingsCatalog.all {
+            engine.send(["@type": "getUserPrivacySettingRules", "setting": ["@type": setting.type], "@extra": "privacy:\(setting.key)"])
+        }
+    }
+
+    func setPrivacy(settingType: String, key: String, level: PrivacyLevel) {
+        guard level != .custom else { return }
+        let ruleType: String
+        switch level {
+        case .everyone: ruleType = "userPrivacySettingRuleAllowAll"
+        case .contacts: ruleType = "userPrivacySettingRuleAllowContacts"
+        case .nobody: ruleType = "userPrivacySettingRuleRestrictAll"
+        case .custom: return
+        }
+        privacyLevels[key] = level
+        engine.send([
+            "@type": "setUserPrivacySettingRules",
+            "setting": ["@type": settingType],
+            "rules": ["@type": "userPrivacySettingRules", "rules": [["@type": ruleType]]],
+            "@extra": "privacySet:\(key)"
+        ])
+    }
+
+    func setBlocked(userId: Int64, blocked: Bool) {
+        guard userId > 0, userId != myId else { return }
+        engine.send([
+            "@type": "setMessageSenderBlockList",
+            "sender_id": ["@type": "messageSenderUser", "user_id": userId],
+            "block_list": blocked ? ["@type": "blockListMain"] : NSNull(),
+            "@extra": "blockUser:\(userId):\(blocked)"
+        ])
+        if var user = viewedProfile, user.id == userId { user.isBlocked = blocked; viewedProfile = user }
+        if blocked, let user = userCache[userId] { blockedUsers.append(user); blockedUsers.sort { $0.displayName < $1.displayName } }
+        if !blocked { blockedUsers.removeAll { $0.id == userId } }
+    }
+
+    func loadBlockedUsers() {
+        engine.send([
+            "@type": "getBlockedMessageSenders",
+            "block_list": ["@type": "blockListMain"],
+            "offset": 0,
+            "limit": 100,
+            "@extra": "blockedUsers"
+        ])
+    }
+
+    func importContact(phone: String, firstName: String, lastName: String, sharePhoneNumber: Bool = false) {
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedFirst = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPhone.isEmpty, !trimmedFirst.isEmpty else {
+            errorText = "Укажите номер и имя контакта"
+            return
+        }
+        engine.send([
+            "@type": "importContacts",
+            "contacts": [[
+                "@type": "importedContact",
+                "phone_number": trimmedPhone,
+                "first_name": trimmedFirst,
+                "last_name": lastName.trimmingCharacters(in: .whitespacesAndNewlines),
+                "note": NSNull()
+            ]],
+            "@extra": "contactsAdd"
+        ])
+        // `sharePhoneNumber` applies only to addContact for an existing user; importContacts uses Telegram's own privacy flow.
+        _ = sharePhoneNumber
+    }
+
+    func addExistingContact(userId: Int64, phone: String = "", firstName: String, lastName: String = "", sharePhoneNumber: Bool = false) {
+        guard userId > 0, !firstName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        engine.send([
+            "@type": "addContact",
+            "user_id": userId,
+            "contact": [
+                "@type": "importedContact",
+                "phone_number": phone,
+                "first_name": firstName,
+                "last_name": lastName,
+                "note": NSNull()
+            ],
+            "share_phone_number": sharePhoneNumber,
+            "@extra": "contactsAdd"
+        ])
+    }
+
+    func updateOwnProfile(firstName: String, lastName: String, username: String, bio: String) {
+        let first = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !first.isEmpty else { errorText = "Имя не может быть пустым"; return }
+        engine.send(["@type": "setName", "first_name": first, "last_name": lastName, "@extra": "profileSetName"])
+        engine.send(["@type": "setUsername", "username": username.trimmingCharacters(in: .whitespacesAndNewlines), "@extra": "profileSetUsername"])
+        engine.send(["@type": "setBio", "bio": bio, "@extra": "profileSetBio"])
+    }
+
+    func setProfilePhoto(_ data: Data) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tghost-profile-\(UUID().uuidString).jpg")
+        do { try data.write(to: url, options: .atomic) }
+        catch { errorText = "Не удалось подготовить фото профиля"; return }
+        engine.send([
+            "@type": "setProfilePhoto",
+            "photo": ["@type": "inputChatPhotoStatic", "photo": ["@type": "inputFileLocal", "path": url.path]],
+            "is_public": false,
+            "@extra": "profilePhoto"
+        ])
+    }
+
+    func storageStatisticsSummary() async -> String {
+        await withCheckedContinuation { continuation in
+            let key = UUID().uuidString
+            storageContinuations[key] = continuation
+            engine.send(["@type": "getStorageStatistics", "chat_limit": 50, "@extra": "storage:\(key)"])
+        }
+    }
+
+    func optimizeStorage(forceClearCache: Bool = false) {
+        engine.send([
+            "@type": "optimizeStorage",
+            "size": forceClearCache ? 0 : -1,
+            "ttl": -1,
+            "count": -1,
+            "immunity_delay": forceClearCache ? 0 : -1,
+            "file_types": [],
+            "chat_ids": [],
+            "exclude_chat_ids": [],
+            "return_deleted_file_statistics": false,
+            "chat_limit": 0,
+            "@extra": "optimizeStorage"
+        ])
+    }
+
+    func clearDrafts() {
+        chatDrafts.removeAll()
+        UserDefaults.standard.set([String: String](), forKey: Key.drafts)
+        engine.send(["@type": "clearAllDraftMessages", "exclude_secret_chats": false, "@extra": "clearDrafts"])
+    }
+
+    func refreshOwnProfile() {
+        engine.send(["@type": "getMe", "@extra": "me"])
+    }
+
     func loadSessions() {
         sessionsLoaded = false
         engine.send(["@type": "getActiveSessions", "@extra": "sessions"])
@@ -216,6 +424,42 @@ final class AppModel: ObservableObject {
 
     func refresh() {
         loadChats()
+    }
+
+    func setChatPinned(_ id: Int64, pinned: Bool) {
+        engine.send([
+            "@type": "toggleChatIsPinned",
+            "chat_list": ["@type": ChatListLogic.mainListType],
+            "chat_id": id,
+            "is_pinned": pinned,
+            "@extra": "chatPinned"
+        ])
+    }
+
+    func setChatMuted(_ id: Int64, muted: Bool) {
+        var settings = notificationSettingsStore[id] ?? [
+            "use_default_mute_for": false,
+            "mute_for": 0,
+            "use_default_sound": true,
+            "sound_id": 0,
+            "use_default_show_preview": true,
+            "show_preview": true,
+            "use_default_mute_stories": true,
+            "mute_stories": false,
+            "use_default_story_sound": true,
+            "story_sound_id": 0,
+            "use_default_show_story_poster": true,
+            "show_story_poster": true,
+            "use_default_disable_pinned_message_notifications": true,
+            "disable_pinned_message_notifications": false,
+            "use_default_disable_mention_notifications": true,
+            "disable_mention_notifications": false
+        ]
+        settings["use_default_mute_for"] = false
+        settings["mute_for"] = muted ? 2_147_483_647 : 0
+        notificationSettingsStore[id] = settings
+        if var chat = chatStore[id] { chat.isMuted = muted; chatStore[id] = chat; publishChats() }
+        engine.send(["@type": "setChatNotificationSettings", "chat_id": id, "notification_settings": settings, "@extra": "chatMuted"])
     }
 
     func openChat(_ chat: ChatSummary) {
@@ -579,6 +823,19 @@ final class AppModel: ObservableObject {
         case "updateChatUnreadMentionCount":
             break
 
+        case "updateChatNotificationSettings":
+            let chatId = update.int64("chat_id")
+            let settings = update.dict("notification_settings") ?? [:]
+            notificationSettingsStore[chatId] = settings
+            if var summary = chatStore[chatId] {
+                summary.isMuted = !settings.bool("use_default_mute_for") && settings.int("mute_for") > 0
+                chatStore[chatId] = summary
+                publishChats()
+            }
+
+        case "updateChatAddedToList", "updateChatRemovedFromList":
+            break
+
         case "updateNewMessage":
             guard let json = update.dict("message"),
                   var item = MessageItem.from(json) else { return }
@@ -642,7 +899,17 @@ final class AppModel: ObservableObject {
 
         case "updateUser":
             guard let json = update.dict("user") else { return }
-            let user = UserProfile.from(json)
+            var user = UserProfile.from(json)
+            if let existing = userCache[user.id] {
+                user.photoPath = existing.photoPath ?? user.photoPath
+                user.photoFileId = user.photoFileId ?? existing.photoFileId
+                user.bio = existing.bio
+                user.isBlocked = existing.isBlocked
+                user.canBeCalled = existing.canBeCalled
+                user.supportsVideoCalls = existing.supportsVideoCalls
+                user.commonChatCount = existing.commonChatCount
+                user.personalChatId = existing.personalChatId
+            }
             userCache[user.id] = user
             if user.id == myId { profile = user }
             applyUserName(user)
@@ -781,6 +1048,16 @@ final class AppModel: ObservableObject {
         }
         if result.string("@type") == "error" {
             if extra == "sessions" { sessionsLoaded = true }
+            if extra.hasPrefix("storage:") {
+                let key = String(extra.dropFirst("storage:".count))
+                if let continuation = storageContinuations.removeValue(forKey: key) { continuation.resume(returning: "") }
+                return
+            }
+            if extra.hasPrefix("profile:") || extra.hasPrefix("profileFull:") {
+                viewedProfileLoading = false
+                viewedProfileError = result.string("message").isEmpty ? "Не удалось загрузить профиль" : result.string("message")
+                return
+            }
             let message = result.string("message")
             if stage == .ready {
                 notice = message.isEmpty ? "Ошибка запроса" : message
@@ -827,6 +1104,93 @@ final class AppModel: ObservableObject {
             return
         }
         if extra == "terminateSession" { loadSessions(); return }
+
+        if extra.hasPrefix("profile:") {
+            let id = Int64(extra.dropFirst("profile:".count)) ?? 0
+            guard id == viewedProfileId else { return }
+            var user = UserProfile.from(result)
+            if let existing = viewedProfile {
+                user.photoPath = existing.photoPath ?? user.photoPath
+                user.bio = existing.bio
+                user.isBlocked = existing.isBlocked
+                user.canBeCalled = existing.canBeCalled
+                user.supportsVideoCalls = existing.supportsVideoCalls
+                user.commonChatCount = existing.commonChatCount
+                user.personalChatId = existing.personalChatId
+            }
+            viewedProfile = user
+            viewedProfileLoading = false
+            userCache[user.id] = user
+            if let fileId = user.photoFileId, user.photoPath == nil {
+                userPhotoOwners[fileId] = user.id
+                downloadFile(fileId, chatId: 0)
+            }
+            return
+        }
+
+        if extra.hasPrefix("profileFull:") {
+            let id = Int64(extra.dropFirst("profileFull:".count)) ?? 0
+            guard id == viewedProfileId else { return }
+            var user = viewedProfile ?? userCache[id] ?? UserProfile()
+            if user.id == 0 { user.id = id }
+            user.applyFullInfo(result)
+            viewedProfile = user
+            viewedProfileLoading = false
+            userCache[id] = user
+            return
+        }
+
+        if extra == "contactsAdd" {
+            loadContacts()
+            return
+        }
+
+        if extra == "blockUser" || extra.hasPrefix("blockUser:") { loadBlockedUsers(); return }
+
+        if extra == "blockedUsers" {
+            var loaded: [UserProfile] = []
+            for sender in result.array("senders") where sender.string("@type") == "messageSenderUser" {
+                let id = sender.int64("user_id")
+                guard id > 0 else { continue }
+                ensureUser(id)
+                if let user = userCache[id] { loaded.append(user); continue }
+                var placeholder = UserProfile()
+                placeholder.id = id
+                loaded.append(placeholder)
+            }
+            blockedUsers = loaded.sorted { $0.displayName < $1.displayName }
+            return
+        }
+
+        if extra == "profileSetName" || extra == "profileSetUsername" || extra == "profileSetBio" {
+            refreshOwnProfile()
+            if viewedProfileId == myId { openUserProfile(myId) }
+            return
+        }
+
+        if extra.hasPrefix("privacy:") {
+            let key = String(extra.dropFirst("privacy:".count))
+            let rules = result.array("rules")
+            let types = Set(rules.map { $0.string("@type") })
+            if types.contains("userPrivacySettingRuleAllowAll") { privacyLevels[key] = .everyone }
+            else if types.contains("userPrivacySettingRuleAllowContacts") { privacyLevels[key] = .contacts }
+            else if types.contains("userPrivacySettingRuleRestrictAll") { privacyLevels[key] = .nobody }
+            else { privacyLevels[key] = .custom }
+            return
+        }
+
+        if extra.hasPrefix("privacySet:") { loadPrivacySettings(); return }
+
+        if extra.hasPrefix("storage:") {
+            let key = String(extra.dropFirst("storage:".count))
+            let size = result.int64("size")
+            let count = result.int("count")
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .file
+            let value = formatter.string(fromByteCount: size) + " · \(count) files"
+            if let continuation = storageContinuations.removeValue(forKey: key) { continuation.resume(returning: value) }
+            return
+        }
 
         if extra == "customEmoji" {
             for sticker in result.array("stickers") {
@@ -1124,11 +1488,12 @@ final class AppModel: ObservableObject {
             if var user = userCache[userId] {
                 user.photoPath = path
                 userCache[userId] = user
-                if userId == myId {
-                    profile.photoPath = path
-                }
+                if userId == myId { profile.photoPath = path }
+                if viewedProfileId == userId { viewedProfile?.photoPath = path }
             } else if userId == myId {
                 profile.photoPath = path
+            } else if viewedProfileId == userId {
+                viewedProfile?.photoPath = path
             }
         }
     }
@@ -1210,7 +1575,9 @@ final class AppModel: ObservableObject {
         readOutbox[id] = json.int64("last_read_outbox_message_id")
         summary.kind = kind
         summary.unreadCount = json.int("unread_count")
-        summary.isMuted = (json.dict("notification_settings") ?? [:]).int64("mute_for") > 0
+        let notificationSettings = json.dict("notification_settings") ?? [:]
+        notificationSettingsStore[id] = notificationSettings
+        summary.isMuted = !notificationSettings.bool("use_default_mute_for") && notificationSettings.int("mute_for") > 0
 
         if let last = json.dict("last_message"), let item = MessageItem.from(last, chatId: id) {
             summary.lastText = preview(item)

@@ -45,6 +45,22 @@ struct ChatListView: View {
                                 ChatRow(chat: chat)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(chat.isPinned ? "Открепить" : "Закрепить", systemImage: chat.isPinned ? "pin.slash" : "pin") {
+                                    model.setChatPinned(chat.id, pinned: !chat.isPinned)
+                                }
+                                Button(chat.isMuted ? "Включить уведомления" : "Отключить уведомления", systemImage: chat.isMuted ? "bell" : "bell.slash") {
+                                    model.setChatMuted(chat.id, muted: !chat.isMuted)
+                                }
+                            }
+                            .swipeActions(edge: .leading) {
+                                Button { model.setChatPinned(chat.id, pinned: !chat.isPinned) } label: { Label(chat.isPinned ? "Открепить" : "Закрепить", systemImage: "pin") }
+                                    .tint(Palette.emerald)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button { model.setChatMuted(chat.id, muted: !chat.isMuted) } label: { Label(chat.isMuted ? "Unmute" : "Mute", systemImage: chat.isMuted ? "bell" : "bell.slash") }
+                                    .tint(Palette.silver)
+                            }
 
                             Rectangle()
                                 .fill(Color.white.opacity(0.05))

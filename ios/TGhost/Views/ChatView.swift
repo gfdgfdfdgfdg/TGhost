@@ -191,6 +191,7 @@ struct ChatView: View {
 struct MessageBubble: View {
     let message: MessageItem
     @EnvironmentObject private var model: AppModel
+    @State private var showSenderProfile = false
 
     @ViewBuilder
     private var messageMedia: some View {
@@ -251,6 +252,17 @@ struct MessageBubble: View {
             if message.isOutgoing { Spacer(minLength: 50) }
 
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
+                if !message.isOutgoing, let senderId = message.senderId, senderId > 0 {
+                    Button { showSenderProfile = true } label: {
+                        Text(message.senderName ?? "Открыть профиль")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Palette.emerald)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $showSenderProfile) { ProfileView(userId: senderId).environmentObject(model) }
+                }
+
                 messageMedia
                 if let preview = message.replyPreview {
                     Text("↪ " + preview).font(.caption).lineLimit(2).foregroundStyle(.secondary)
