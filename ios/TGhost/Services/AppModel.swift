@@ -1,6 +1,23 @@
 import Foundation
 import UIKit
 
+enum ChatConnectionState: Equatable {
+    case connecting
+    case ready
+    case updating
+    case waitingForNetwork
+    case connectingToProxy
+    case unknown
+}
+
+enum ChatListState: Equatable {
+    case loading
+    case ready
+    case empty
+    case error(String)
+    case offline
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum Stage: Equatable {
@@ -17,6 +34,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var stage: Stage = .booting
     @Published private(set) var chats: [ChatSummary] = []
     @Published private(set) var chatsLoaded = false
+    @Published private(set) var chatsLoading = true
+    @Published private(set) var chatListError: String?
+    @Published private(set) var chatConnectionState: ChatConnectionState = .connecting
     @Published private(set) var messages: [MessageItem] = []
     @Published private(set) var currentChat: ChatSummary?
     @Published private(set) var profile = UserProfile()
@@ -30,7 +50,9 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     @Published var isSending = false
     @Published private(set) var textSendReceipt: TextSendReceipt?
+    @Published private(set) var textSendFailure: TextSendReceipt?
     private var pendingTexts: [String: (chatId: Int64, text: String)] = [:]
+    private var pendingTextByMessageId: [Int64: TextSendReceipt] = [:]
     @Published var replyTarget: ReplyTarget?
     @Published private(set) var contacts: [UserProfile] = []
     @Published private(set) var contactsLoaded = false
@@ -39,6 +61,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var sessionsLoaded = false
     @Published private(set) var libraryVersion = "Ожидание TDLib"
     private var contactIds: Set<Int64> = []
+
+    var chatListState: ChatListState {
+        if !chats.isEmpty { return .ready }
+        if let chatListError, !chatListError.isEmpty { return .error(chatListError) }
+        if chatsLoading { return .loading }
+        if chatConnectionState == .waitingForNetwork { return .offline }
+        if chatsLoaded { return .empty }
+        return .loading
+    }
 
     let ghost = GhostSettings.shared
     let deviceModel = "iPhone"
@@ -55,6 +86,7 @@ final class AppModel: ObservableObject {
     private var chatPhotoOwners: [Int: Int64] = [:]
     private var userPhotoOwners: [Int: Int64] = [:]
     private var openedChatId: Int64?
+    private var chatDrafts: [String: String] = [:]
     private var pendingPhone = ""
     private var parametersSent = false
     private var myId: Int64 = 0
@@ -65,17 +97,20 @@ final class AppModel: ObservableObject {
     private var searchGeneration = UUID().uuidString
     private var readOutbox: [Int64: Int64] = [:]
     private var historyRequests: [Int64: String] = [:]
+    private var chatListGeneration = 0
     private var lastTypingSent = Date.distantPast
     private var locallyReadChats: Set<Int64> = []
 
     private enum Key {
         static let localRead = "tghost.locallyReadChats"
+        static let drafts = "tghost.chatDrafts"
     }
 
     // MARK: - Init
 
     init() {
         loadLocalRead()
+        loadDrafts()
         deletedCount = 0
         engine.onUpdate = { [weak self] update in
             DispatchQueue.main.async { self?.handle(update) }
@@ -131,21 +166,28 @@ final class AppModel: ObservableObject {
     // MARK: - Чаты
 
     func loadChats() {
-        engine.send([
-            "@type": "loadChats",
-            "chat_list": ["@type": "chatListMain"],
-            "limit": 100,
-            "@extra": "loadChats"
-        ])
-        fetchLoadedChats()
+        chatListGeneration += 1
+        let generation = chatListGeneration
+        chatsLoading = true
+        chatListError = nil
+        requestChatListPage(generation: generation, page: 0)
     }
 
-    private func fetchLoadedChats() {
+    private func requestChatListPage(generation: Int, page: Int) {
+        engine.send([
+            "@type": "loadChats",
+            "chat_list": ["@type": ChatListLogic.mainListType],
+            "limit": 100,
+            "@extra": "loadChats:\(generation):\(page)"
+        ])
+    }
+
+    private func fetchLoadedChats(generation: Int) {
         engine.send([
             "@type": "getChats",
-            "chat_list": ["@type": "chatListMain"],
-            "limit": 200,
-            "@extra": "chats"
+            "chat_list": ["@type": ChatListLogic.mainListType],
+            "limit": 500,
+            "@extra": "chats:\(generation)"
         ])
     }
 
@@ -196,7 +238,8 @@ final class AppModel: ObservableObject {
         ])
     }
 
-    func closeChat() {
+    func closeChat(chatId: Int64? = nil) {
+        if let expectedId = chatId, openedChatId != expectedId { return }
         if let id = openedChatId {
             engine.send(["@type": "closeChat", "chat_id": id])
             openedChatId = nil
@@ -206,6 +249,21 @@ final class AppModel: ObservableObject {
         messages = []
         replyTarget = nil
         typingText = nil
+    }
+
+    func draft(for chatId: Int64) -> String {
+        chatDrafts[String(chatId)] ?? ""
+    }
+
+    func saveDraft(_ text: String, chatId: Int64) {
+        let key = String(chatId)
+        if text.isEmpty { chatDrafts.removeValue(forKey: key) }
+        else { chatDrafts[key] = text }
+        UserDefaults.standard.set(chatDrafts, forKey: Key.drafts)
+    }
+
+    private func loadDrafts() {
+        chatDrafts = UserDefaults.standard.dictionary(forKey: Key.drafts) as? [String: String] ?? [:]
     }
 
     func loadOlderMessages() {
@@ -232,25 +290,26 @@ final class AppModel: ObservableObject {
 
     // MARK: - Отправка
 
-    func sendMessage(_ text: String) {
-        guard let chat = currentChat else { return }
+    func sendMessage(_ text: String, chatId: Int64? = nil) {
+        let targetChatId = chatId ?? currentChat?.id
+        guard let targetChatId else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let request = "send:\(chat.id):\(UUID().uuidString)"
-        pendingTexts[request] = (chat.id, text)
+        let request = "send:\(targetChatId):\(UUID().uuidString)"
+        pendingTexts[request] = (targetChatId, text)
         var payload: [String: Any] = [
             "@type": "sendMessage",
-            "chat_id": chat.id,
+            "chat_id": targetChatId,
             "input_message_content": TDContent.text(trimmed),
             "@extra": request
         ]
-        if let reply = replyTarget {
+        if currentChat?.id == targetChatId, let reply = replyTarget {
             payload["reply_to"] = TDContent.reply(to: reply.id)
         }
         isSending = true
         engine.send(payload)
-        replyTarget = nil
+        if currentChat?.id == targetChatId { replyTarget = nil }
     }
 
     func sendPhoto(_ data: Data, caption: String = "") {
@@ -271,7 +330,7 @@ final class AppModel: ObservableObject {
             "@type": "sendMessage",
             "chat_id": chat.id,
             "input_message_content": TDContent.photo(path: url.path, width: width, height: height, caption: caption),
-            "@extra": "send:\(chat.id)"
+            "@extra": "send:\(chat.id):\(UUID().uuidString)"
         ]
         if let reply = replyTarget {
             payload["reply_to"] = TDContent.reply(to: reply.id)
@@ -353,8 +412,10 @@ final class AppModel: ObservableObject {
     }
 
     func setApplicationActive(_ active: Bool) {
+        let becameActive = active && !applicationActive
         applicationActive = active
         hideOnlineIfNeeded()
+        if becameActive, stage == .ready { loadChats() }
     }
 
     func hideOnlineIfNeeded() {
@@ -500,6 +561,7 @@ final class AppModel: ObservableObject {
 
         case "updateMessageSendSucceeded":
             let oldId = update.int64("old_message_id")
+            _ = pendingTextByMessageId.removeValue(forKey: oldId)
             guard let json = update.dict("message"),
                   let item = MessageItem.from(json) else { return }
             insertMessage(item, replacing: oldId)
@@ -512,12 +574,17 @@ final class AppModel: ObservableObject {
 
         case "updateMessageSendFailed":
             let oldId = update.int64("old_message_id")
+            let pendingReceipt = pendingTextByMessageId.removeValue(forKey: oldId)
             if let json = update.dict("message"), var item = MessageItem.from(json) {
                 item.sendFailed = true
                 item.isPending = false
                 insertMessage(item, replacing: oldId)
+                if pendingReceipt == nil {
+                    textSendFailure = TextSendReceipt(id: UUID(), chatId: item.chatId, text: item.text)
+                }
             }
-            errorText = "Не удалось отправить сообщение. Текст сохранён в переписке; скопируйте его для повторной отправки."
+            if let pendingReceipt { textSendFailure = pendingReceipt }
+            errorText = "Не удалось отправить сообщение. Черновик восстановлен; повторите отправку."
             isSending = false
 
         case "updateFile":
@@ -597,13 +664,29 @@ final class AppModel: ObservableObject {
     }
 
     private func handleConnection(_ state: [String: Any]) {
-        switch state.string("@type") {
-        case "connectionStateReady": connectionText = "Подключено"
-        case "connectionStateConnecting": connectionText = "Подключение…"
-        case "connectionStateUpdating": connectionText = "Обновление…"
-        case "connectionStateWaitingForNetwork": connectionText = "Ожидание сети"
-        case "connectionStateConnectingToProxy": connectionText = "Прокси…"
-        default: connectionText = "Соединение"
+        let type = state.string("@type")
+        switch type {
+        case "connectionStateReady":
+            connectionText = "Подключено"
+            chatConnectionState = .ready
+            if stage == .ready { loadChats() }
+        case "connectionStateConnecting":
+            connectionText = "Подключение…"
+            chatConnectionState = .connecting
+        case "connectionStateUpdating":
+            connectionText = "Обновление…"
+            chatConnectionState = .updating
+        case "connectionStateWaitingForNetwork":
+            connectionText = "Ожидание сети"
+            chatConnectionState = .waitingForNetwork
+            chatsLoading = false
+            if chats.isEmpty { chatListError = nil }
+        case "connectionStateConnectingToProxy":
+            connectionText = "Прокси…"
+            chatConnectionState = .connectingToProxy
+        default:
+            connectionText = "Соединение"
+            chatConnectionState = .unknown
         }
     }
 
@@ -641,11 +724,13 @@ final class AppModel: ObservableObject {
     // MARK: - Ответы на запросы
 
     private func handleResult(_ extra: String, _ result: [String: Any]) {
-        if extra == "loadChats" {
-            if result.string("@type") != "error" || result.int("code") == 404 {
-                fetchLoadedChats()
-                return
-            }
+        if extra == "loadChats" || extra.hasPrefix("loadChats:") {
+            handleChatListLoadResult(extra: extra, result: result)
+            return
+        }
+        if extra == "chats" || extra.hasPrefix("chats:") {
+            handleChatListResult(extra: extra, result: result)
+            return
         }
         if result.string("@type") == "error" {
             if extra == "sessions" { sessionsLoaded = true }
@@ -663,7 +748,12 @@ final class AppModel: ObservableObject {
                     if currentChat?.id == id { loadingHistory = false }
                 }
             }
-            if extra.hasPrefix("send:") { isSending = false; pendingTexts.removeValue(forKey: extra) }
+            if extra.hasPrefix("send:") {
+                isSending = false
+                if let pending = pendingTexts.removeValue(forKey: extra) {
+                    textSendFailure = TextSendReceipt(id: UUID(), chatId: pending.chatId, text: pending.text)
+                }
+            }
             if extra.hasPrefix("user:"), let id = Int64(extra.dropFirst(5)) { requestedUsers.remove(id) }
             return
         }
@@ -735,17 +825,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if extra == "chats" {
-            chatsLoaded = true
-            result.int64Array("chat_ids").forEach { id in
-                engine.send([
-                    "@type": "getChat",
-                    "chat_id": id,
-                    "@extra": "chat:\(id)"
-                ])
-            }
-            return
-        }
+        // Chat list results are handled before generic errors.
 
         if extra.hasPrefix("history:") {
             handleHistory(extra: extra, result: result)
@@ -757,7 +837,9 @@ final class AppModel: ObservableObject {
             let chatId = extra.split(separator: ":").dropFirst().first.flatMap { Int64($0) } ?? result.int64("chat_id")
             guard let item = MessageItem.from(result, chatId: chatId) else { return }
             if let pending = pendingTexts.removeValue(forKey: extra) {
-                textSendReceipt = TextSendReceipt(id: UUID(), chatId: pending.chatId, text: pending.text)
+                let receipt = TextSendReceipt(id: UUID(), chatId: pending.chatId, text: pending.text)
+                textSendReceipt = receipt
+                pendingTextByMessageId[item.id] = receipt
             }
             insertMessage(item)
             bumpChat(with: item)
@@ -787,6 +869,68 @@ final class AppModel: ObservableObject {
             }
             searchResults.sort { $0.order > $1.order }
         }
+    }
+
+    private func handleChatListLoadResult(extra: String, result: [String: Any]) {
+        let parts = extra.split(separator: ":")
+        let generation = parts.count > 1 ? Int(parts[1]) ?? -1 : chatListGeneration
+        let page = parts.count > 2 ? Int(parts[2]) ?? 0 : 0
+        guard generation == chatListGeneration else { return }
+
+        if result.string("@type") == "error" {
+            if result.int("code") == 404 {
+                fetchLoadedChats(generation: generation)
+                return
+            }
+            chatsLoading = false
+            chatsLoaded = true
+            chatListError = chatListFailureMessage(result)
+            return
+        }
+
+        // loadChats may return partial pages. Only error 404 proves the list end;
+        // cap pathological servers without silently claiming a complete list.
+        if page < 49 {
+            requestChatListPage(generation: generation, page: page + 1)
+        } else {
+            chatListError = "Не удалось полностью загрузить чаты. Повторите попытку."
+            chatsLoading = false
+            chatsLoaded = true
+            // Still expose chats that were already loaded; the explicit error is not hidden.
+            fetchLoadedChats(generation: generation)
+        }
+    }
+
+    private func handleChatListResult(extra: String, result: [String: Any]) {
+        let parts = extra.split(separator: ":")
+        let generation = parts.count > 1 ? Int(parts[1]) ?? -1 : chatListGeneration
+        guard generation == chatListGeneration else { return }
+
+        if result.string("@type") == "error" {
+            chatsLoading = false
+            chatsLoaded = true
+            chatListError = chatListFailureMessage(result)
+            return
+        }
+
+        chatsLoaded = true
+        chatsLoading = false
+        let ids = result.int64Array("chat_ids")
+        for id in ids where id != 0 && (chatStore[id]?.order ?? 0) == 0 {
+            engine.send([
+                "@type": "getChat",
+                "chat_id": id,
+                "@extra": "chat:\(id)"
+            ])
+        }
+        publishChats()
+    }
+
+    private func chatListFailureMessage(_ result: [String: Any]) -> String {
+        let message = result.string("message").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !message.isEmpty { return message }
+        let code = result.int("code")
+        return code == 0 ? "Не удалось загрузить чаты. Повторите попытку." : "Ошибка загрузки чатов (код \(code))."
     }
 
     // MARK: - История
@@ -839,7 +983,7 @@ final class AppModel: ObservableObject {
         historyStore[chatId] = store
         if currentChat?.id == chatId {
             loadingHistory = false
-            hasMoreHistory = incoming.contains { fromId == 0 || $0.id < fromId }
+            hasMoreHistory = !incoming.isEmpty
         }
 
         if currentChat?.id == chatId {
@@ -1025,13 +1169,11 @@ final class AppModel: ObservableObject {
     }
 
     private func applyPositions(_ positions: [[String: Any]], to summary: inout ChatSummary) {
-        summary.order = 0
-        summary.isPinned = false
-        guard let main = positions.first(where: {
-            ($0.dict("chat_list") ?? [:]).string("@type") == "chatListMain"
-        }) else { return }
-        summary.order = main.int64("order")
-        summary.isPinned = main.bool("is_pinned")
+        // Snapshots without a main-list entry must not erase a newer updateChatPosition.
+        // An explicitly present order == 0 entry removes the chat from the list.
+        guard let main = ChatListLogic.mainPosition(in: positions) else { return }
+        summary.order = main.order
+        summary.isPinned = main.isPinned
     }
 
     private func mutateChat(_ chatId: Int64, _ change: (inout ChatSummary) -> Void) {
@@ -1045,20 +1187,13 @@ final class AppModel: ObservableObject {
     }
 
     private func publishChats() {
-        var values = chatStore.values.filter { $0.order > 0 }
+        var values = Array(chatStore.values)
         if ghost.effectiveReadReceiptsOff {
             for index in values.indices where locallyReadChats.contains(values[index].id) {
                 values[index].unreadCount = 0
             }
         }
-        chats = values.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            if lhs.order != rhs.order { return lhs.order > rhs.order }
-            let left = lhs.lastDate ?? .distantPast
-            let right = rhs.lastDate ?? .distantPast
-            if left != right { return left > right }
-            return lhs.id > rhs.id
-        }
+        chats = ChatListLogic.sortedVisible(values)
         if let current = currentChat, let fresh = chatStore[current.id] {
             currentChat = fresh
         }
@@ -1109,8 +1244,16 @@ final class AppModel: ObservableObject {
         guard var item = MessageItem.from(json, chatId: chatId) else { return }
         item.senderName = name(for: item.senderId)
         if var store = historyStore[chatId], let index = store.firstIndex(where: { $0.id == messageId }) {
-            item.isDeleted = store[index].isDeleted
-            item.photoPath = store[index].photoPath ?? item.photoPath
+            let existing = store[index]
+            item.isDeleted = existing.isDeleted
+            item.photoPath = existing.photoPath ?? item.photoPath
+            item.senderId = item.senderId ?? existing.senderId
+            item.senderName = item.senderName ?? existing.senderName
+            item.canSave = existing.canSave
+            item.isPending = existing.isPending
+            item.sendFailed = existing.sendFailed
+            item.isUnread = existing.isUnread
+            item.isEdited = existing.isEdited || item.isEdited
             if item.replyToId == nil {
                 item.replyToId = store[index].replyToId
                 item.replyPreview = store[index].replyPreview

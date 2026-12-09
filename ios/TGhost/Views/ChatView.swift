@@ -29,12 +29,24 @@ struct ChatView: View {
         .background(Palette.obsidian.ignoresSafeArea())
         .navigationTitle(chat.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { model.openChat(chat) }
-        .onDisappear { model.closeChat() }
+        .onAppear {
+            model.openChat(chat)
+            draft = model.draft(for: chat.id)
+        }
+        .onDisappear {
+            model.saveDraft(draft, chatId: chat.id)
+            model.closeChat(chatId: chat.id)
+        }
         .onChange(of: model.textSendReceipt) { _, receipt in
             if let receipt, receipt.chatId == chat.id, receipt.text == draft { draft = "" }
         }
-        .onChange(of: draft) { _, _ in model.userTyping() }
+        .onChange(of: model.textSendFailure) { _, failure in
+            if let failure, failure.chatId == chat.id, draft.isEmpty { draft = failure.text }
+        }
+        .onChange(of: draft) { _, value in
+            model.saveDraft(value, chatId: chat.id)
+            model.userTyping()
+        }
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
             photoLoading = true
@@ -157,7 +169,7 @@ struct ChatView: View {
     }
 
     private func send() {
-        model.sendMessage(draft)
+        model.sendMessage(draft, chatId: chat.id)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {

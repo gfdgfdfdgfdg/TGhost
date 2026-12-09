@@ -5,6 +5,8 @@ struct ChatListView: View {
     @State private var query = ""
     @State private var path: [ChatSummary] = []
 
+    private var displayedChats: [ChatSummary] { query.isEmpty ? model.chats : model.searchResults }
+
     var body: some View {
         NavigationStack(path: $path) {
             ZStack {
@@ -23,43 +25,91 @@ struct ChatListView: View {
             .navigationDestination(for: ChatSummary.self) { chat in
                 ChatView(chat: chat)
             }
+            .task { model.loadChats() }
         }
-
     }
 
     private var chatList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(query.isEmpty ? model.chats : model.searchResults) { chat in
-                    NavigationLink(value: chat) {
-                        ChatRow(chat: chat)
-                    }
-                    .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            if let error = model.chatListError, !error.isEmpty {
+                chatListErrorBanner(error)
+            }
+            if displayedChats.isEmpty {
+                ContentUnavailableView.search(text: query)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(displayedChats) { chat in
+                            NavigationLink(value: chat) {
+                                ChatRow(chat: chat)
+                            }
+                            .buttonStyle(.plain)
 
-                    Rectangle()
-                        .fill(Color.white.opacity(0.05))
-                        .frame(height: 0.5)
-                        .padding(.leading, 74)
+                            Rectangle()
+                                .fill(Color.white.opacity(0.05))
+                                .frame(height: 0.5)
+                                .padding(.leading, 74)
+                        }
+                    }
+                    .padding(.bottom, 24)
                 }
             }
-            .padding(.bottom, 24)
         }
         .refreshable { model.loadChats() }
     }
 
+    private func chatListErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Button("Повторить") { model.loadChats() }.font(.caption)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Palette.softWhite)
+        .padding(12)
+        .background(Color.red.opacity(0.16))
+    }
+
     private var emptyState: some View {
         Group {
-            if model.chatsLoaded {
-                ContentUnavailableView("Нет чатов", systemImage: "bubble.left", description: Text("Откройте переписку через вкладку Контакты."))
-            } else {
+            switch model.chatListState {
+            case .loading:
                 VStack(spacing: 12) {
                     ProgressView("Загрузка чатов…")
                     Button("Повторить") { model.loadChats() }
                 }
+            case .error(let message):
+                VStack(spacing: 12) {
+                    ContentUnavailableView(
+                        "Не удалось загрузить чаты",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(message)
+                    )
+                    Button("Повторить") { model.loadChats() }
+                }
+            case .offline:
+                VStack(spacing: 12) {
+                    ContentUnavailableView(
+                        "Нет соединения",
+                        systemImage: "wifi.slash",
+                        description: Text("Чаты появятся после восстановления сети. Загруженные данные не удаляются.")
+                    )
+                    Button("Повторить") { model.loadChats() }
+                }
+            case .empty:
+                ContentUnavailableView(
+                    "Нет чатов",
+                    systemImage: "bubble.left",
+                    description: Text("В этом аккаунте пока нет доступных переписок.")
+                )
+            case .ready:
+                ContentUnavailableView("Нет чатов", systemImage: "bubble.left")
             }
         }
     }
-
 }
 
 struct ChatRow: View {

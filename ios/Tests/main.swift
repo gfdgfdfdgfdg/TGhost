@@ -45,3 +45,45 @@ check(ledger.expire(at: 120) == ["history:1"], "request expires at deadline")
 check(ledger.resolve(second) == nil, "late response cannot revive expired request")
 _ = ledger.register(context: "send:1", now: 200, timeout: 45)
 check(ledger.cancelAll() == ["send:1"] && ledger.expire(at: 300).isEmpty, "shutdown clears outstanding requests")
+
+// Chat-list protocol ordering and signed 64-bit order preservation.
+func testChat(id: Int64, order: Int64, pinned: Bool = false) -> ChatSummary {
+    ChatSummary(
+        id: id,
+        title: "chat-\(id)",
+        kind: .private,
+        unreadCount: 0,
+        lastText: "",
+        lastDate: nil,
+        order: order,
+        photoFileId: nil,
+        photoPath: nil,
+        isMuted: false,
+        isPinned: pinned,
+        lastSenderName: nil
+    )
+}
+
+let chatListInput = [
+    testChat(id: 4, order: 100, pinned: false),
+    testChat(id: 3, order: 100, pinned: true),
+    testChat(id: 9, order: 0),
+    testChat(id: 1, order: -1),
+    testChat(id: 2, order: Int64.max),
+    testChat(id: 5, order: 50),
+]
+let sortedChats = ChatListLogic.sortedVisible(chatListInput)
+check(sortedChats.map(\.id) == [2, 3, 4, 5], "TDLib order/id descending, order zero removed; pinned does not override order")
+check(sortedChats.first?.order == Int64.max, "chat order retains int64 precision")
+
+let positions: [[String: Any]] = [
+    ["chat_list": ["@type": "chatListArchive"], "order": "999", "is_pinned": true],
+    ["chat_list": ["@type": "chatListMain"], "order": "9223372036854775807", "is_pinned": false],
+]
+check(ChatListLogic.mainPosition(in: positions)?.order == Int64.max, "main-list int64 string order parsed exactly")
+check(ChatListLogic.mainPosition(in: positions)?.isPinned == false, "archive pinned flag cannot replace main pinned flag")
+check(ChatListLogic.mainPosition(in: []) == nil, "absent main position is not an explicit removal")
+let removedPosition: [[String: Any]] = [["chat_list": ["@type": "chatListMain"], "order": 0, "is_pinned": false]]
+check(ChatListLogic.mainPosition(in: removedPosition)?.order == 0, "explicit order zero removes a chat")
+check(ChatListLogic.mainPosition(in: [["chat_list": ["@type": "chatListMain"], "order": "9223372036854775807"]])?.order == Int64.max, "string int64 order")
+print("Chat-list protocol tests complete")
