@@ -11,6 +11,8 @@ struct ChatView: View {
     @State private var deleting: MessageItem?
     @State private var editing: MessageItem?
     @State private var forwarding: MessageItem?
+    @State private var reportingMessage: MessageItem?
+    @State private var showingChatInfo = false
     @State private var photoLoading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var composerFocused: Bool
@@ -31,6 +33,17 @@ struct ChatView: View {
         .background(Palette.obsidian.ignoresSafeArea())
         .navigationTitle(chat.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showingChatInfo = true } label: { Image(systemName: "info.circle") }
+                    .accessibilityLabel("Информация о чате")
+            }
+        }
+        .sheet(isPresented: $showingChatInfo) { ChatInfoView(chat: chat).environmentObject(model) }
+        .sheet(item: $reportingMessage) { message in
+            ReportView(chat: chat, messageIds: [message.id]).environmentObject(model)
+                .onAppear { model.reportChat(chat.id, messageIds: [message.id]) }
+        }
         .onAppear {
             model.openChat(chat)
             draft = model.draft(for: chat.id)
@@ -122,6 +135,7 @@ struct ChatView: View {
                                 Button("👍 Реакция") { model.toggleReaction(item: message, emoji: "👍") }
                                 Button("❤️ Реакция") { model.toggleReaction(item: message, emoji: "❤️") }
                                 Button("🔥 Реакция") { model.toggleReaction(item: message, emoji: "🔥") }
+                                Button("Пожаловаться", systemImage: "exclamationmark.bubble", role: .destructive) { reportingMessage = message }
                                 if message.isOutgoing && message.kind == .text {
                                     Button("Редактировать", systemImage: "pencil") { editing = message }
                                 }

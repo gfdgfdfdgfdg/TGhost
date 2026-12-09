@@ -86,6 +86,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var blockedUsers: [UserProfile] = []
     @Published private(set) var searchResults: [ChatSummary] = []
     @Published private(set) var messageSearchResults: [MessageItem] = []
+    @Published private(set) var inChatSearchResults: [MessageItem] = []
+    @Published private(set) var reportOptions: [TelegramReportOption] = []
+    @Published private(set) var reportTitle = ""
+    @Published private(set) var reportComplete = false
+    @Published private(set) var reportNeedsMessages = false
+    @Published private(set) var reportNeedsText = false
+    @Published private(set) var reportTextOptional = false
+    @Published private(set) var reportOptionId = ""
     @Published private(set) var deletedCount = 0
     @Published private(set) var connectionText = "Подключение…"
     @Published private(set) var typingText: String?
@@ -716,6 +724,31 @@ final class AppModel: ObservableObject {
         ])
     }
 
+    func reportChat(_ chatId: Int64, optionId: String = "", messageIds: [Int64] = [], text: String = "") {
+        reportComplete = false
+        reportNeedsMessages = false
+        reportNeedsText = false
+        engine.send([
+            "@type": "reportChat",
+            "chat_id": chatId,
+            "option_id": optionId,
+            "message_ids": messageIds,
+            "text": text,
+            "@extra": "reportChat:\(chatId)"
+        ])
+    }
+
+    func reportChatPhoto(_ chatId: Int64, fileId: Int, reasonType: String = "reportReasonSpam", text: String = "") {
+        engine.send([
+            "@type": "reportChatPhoto",
+            "chat_id": chatId,
+            "file_id": fileId,
+            "reason": ["@type": reasonType],
+            "text": text,
+            "@extra": "reportChatPhoto"
+        ])
+    }
+
     func deleteMessage(_ item: MessageItem, revoke: Bool) {
         engine.send([
             "@type": "deleteMessages",
@@ -820,12 +853,31 @@ final class AppModel: ObservableObject {
         ])
     }
 
+    func searchInChat(chatId: Int64, query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { inChatSearchResults = []; return }
+        inChatSearchResults = []
+        engine.send([
+            "@type": "searchChatMessages",
+            "chat_id": chatId,
+            "topic_id": NSNull(),
+            "query": trimmed,
+            "sender_id": NSNull(),
+            "from_message_id": 0,
+            "offset": 0,
+            "limit": 50,
+            "filter": NSNull(),
+            "@extra": "searchChatMessages:\(chatId):\(UUID().uuidString)"
+        ])
+    }
+
     func clearSearch() {
         searchTask?.cancel()
         searchGeneration = UUID().uuidString
         pendingSearchIds = []
         searchResults = []
         messageSearchResults = []
+        inChatSearchResults = []
         pendingSearchIds = []
     }
 
@@ -847,7 +899,7 @@ final class AppModel: ObservableObject {
         engine.send([
             "@type": "setOption",
             "name": "online",
-            "value": ["@type": "optionValueBoolean", "value": applicationActive]
+            "value": ["@type": "optionValueBoolean", "value": applicationActive && !ghost.effectiveHideOnline]
         ])
     }
 
@@ -1295,6 +1347,38 @@ final class AppModel: ObservableObject {
 
         if extra == "blockUser" || extra.hasPrefix("blockUser:") { loadBlockedUsers(); return }
 
+        if extra.hasPrefix("reportChat:") {
+            let type = result.string("@type")
+            if type == "reportChatResultOk" {
+                reportComplete = true
+                reportOptions = []
+                reportTitle = ""
+                reportNeedsMessages = false
+                reportNeedsText = false
+            } else if type == "reportChatResultOptionRequired" {
+                reportTitle = result.string("title")
+                reportOptions = result.array("options").compactMap { option in
+                    let id = option.string("id")
+                    let text = option.string("text")
+                    guard !id.isEmpty else { return nil }
+                    return TelegramReportOption(id: id, text: text)
+                }
+                reportNeedsMessages = false
+                reportNeedsText = false
+            } else if type == "reportChatResultTextRequired" {
+                reportOptionId = result.string("option_id")
+                reportTextOptional = result.bool("is_optional")
+                reportNeedsText = true
+                reportNeedsMessages = false
+            } else if type == "reportChatResultMessagesRequired" {
+                reportNeedsMessages = true
+                reportNeedsText = false
+            }
+            return
+        }
+
+        if extra == "reportChatPhoto" { return }
+
         if extra == "blockedUsers" {
             var loaded: [UserProfile] = []
             for sender in result.array("senders") where sender.string("@type") == "messageSenderUser" {
@@ -1424,6 +1508,15 @@ final class AppModel: ObservableObject {
             insertMessage(item)
             bumpChat(with: item)
             registerMedia(for: item, chatId: chatId, autoDownload: true)
+            return
+        }
+
+        if extra.hasPrefix("searchChatMessages:") {
+            inChatSearchResults = result.array("messages").compactMap { json in
+                guard var item = MessageItem.from(json) else { return nil }
+                item.senderName = name(for: item.senderId)
+                return item
+            }
             return
         }
 
@@ -1620,6 +1713,14 @@ final class AppModel: ObservableObject {
         let chatId = update.int64("chat_id")
         let ids = Set(update.int64Array("message_ids"))
         guard !ids.isEmpty else { return }
+
+        let removed = (historyStore[chatId] ?? []).filter { ids.contains($0.id) }
+        if ghost.effectiveKeepDeleted, chatStore[chatId]?.kind != .secret {
+            for item in removed where item.canSave && !item.isDeleted {
+                _ = DeletedStore.shared.remember(item)
+            }
+            deletedCount = DeletedStore.shared.totalCount
+        }
 
         historyStore[chatId]?.removeAll { ids.contains($0.id) }
         if currentChat?.id == chatId { publishMessages(chatId: chatId) }
