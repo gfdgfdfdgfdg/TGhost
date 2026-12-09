@@ -36,7 +36,7 @@ targets:
         CFBundleDisplayName: GHOSTGRAM
         CFBundleShortVersionString: "0.2.1"
         CFBundleVersion: "4"
-        UIUserInterfaceStyle: Dark
+        UIUserInterfaceStyle: Automatic
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:

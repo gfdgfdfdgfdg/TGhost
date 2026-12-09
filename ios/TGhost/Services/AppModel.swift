@@ -74,6 +74,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var chatsLoaded = false
     @Published private(set) var chatsLoading = true
     @Published private(set) var chatListError: String?
+    @Published private(set) var chatListDiagnosticLines: [String] = []
     @Published private(set) var chatConnectionState: ChatConnectionState = .connecting
     @Published private(set) var messages: [MessageItem] = []
     @Published private(set) var currentChat: ChatSummary?
@@ -107,6 +108,20 @@ final class AppModel: ObservableObject {
     private var contactIds: Set<Int64> = []
 
     var myUserId: Int64 { myId }
+
+    var chatListDiagnosticReport: String {
+        [
+            "stage=\(String(describing: stage))",
+            "connection=\(String(describing: chatConnectionState))",
+            "chatsLoading=\(chatsLoading) chatsLoaded=\(chatsLoaded)",
+            "known=\(chatStore.count) visible=\(chats.count)",
+            "ordersPositive=\(chatStore.values.filter { $0.order > 0 }.count)",
+            "orderZero=\(chatStore.values.filter { $0.order == 0 }.count)",
+            "orderNegative=\(chatStore.values.filter { $0.order < 0 }.count)",
+            "error=\(chatListError ?? "none")",
+            "lastEvents=" + chatListDiagnosticLines.suffix(30).joined(separator: "\n")
+        ].joined(separator: "\n")
+    }
 
     var chatListState: ChatListState {
         if !chats.isEmpty { return .ready }
@@ -221,7 +236,16 @@ final class AppModel: ObservableObject {
         let generation = chatListGeneration
         chatsLoading = true
         chatListError = nil
+        recordChatListDiagnostic("loadChats requested generation=\(generation)")
+        // First expose chats TDLib has already cached; then request more from server.
+        fetchLoadedChats(generation: generation)
         requestChatListPage(generation: generation, page: 0)
+    }
+
+    private func recordChatListDiagnostic(_ message: String) {
+        let safe = message.replacingOccurrences(of: "\n", with: " ")
+        chatListDiagnosticLines.append(safe)
+        if chatListDiagnosticLines.count > 60 { chatListDiagnosticLines.removeFirst(chatListDiagnosticLines.count - 60) }
     }
 
     private func requestChatListPage(generation: Int, page: Int) {
@@ -758,6 +782,7 @@ final class AppModel: ObservableObject {
         case "updateNewChat":
             guard let json = update.dict("chat") else { return }
             upsertChat(json)
+            recordChatListDiagnostic("updateNewChat known=\(chatStore.count) id=\(json.int64("id"))")
             requestChatPhoto(json)
 
         case "updateChatTitle":
@@ -796,10 +821,15 @@ final class AppModel: ObservableObject {
 
         case "updateChatPosition":
             let chatId = update.int64("chat_id")
-            guard var summary = chatStore[chatId], let position = update.dict("position") else { return }
-            if (position.dict("chat_list") ?? [:]).string("@type") == "chatListMain" {
+            guard var summary = chatStore[chatId], let position = update.dict("position") else {
+                recordChatListDiagnostic("updateChatPosition ignored id=\(chatId) known=\(chatStore[chatId] != nil)")
+                return
+            }
+            let listType = (position.dict("chat_list") ?? [:]).string("@type")
+            if listType == ChatListLogic.mainListType {
                 summary.order = position.int64("order")
                 summary.isPinned = position.bool("is_pinned")
+                recordChatListDiagnostic("updateChatPosition id=\(chatId) order=\(summary.order) pinned=\(summary.isPinned)")
             }
             chatStore[chatId] = summary
             publishChats()
@@ -1297,6 +1327,7 @@ final class AppModel: ObservableObject {
         let generation = parts.count > 1 ? Int(parts[1]) ?? -1 : chatListGeneration
         let page = parts.count > 2 ? Int(parts[2]) ?? 0 : 0
         guard generation == chatListGeneration else { return }
+        recordChatListDiagnostic("loadChats result type=\(result.string("@type")) page=\(page) code=\(result.int("code"))")
 
         if result.string("@type") == "error" {
             if result.int("code") == 404 {
@@ -1306,6 +1337,9 @@ final class AppModel: ObservableObject {
             chatsLoading = false
             chatsLoaded = true
             chatListError = chatListFailureMessage(result)
+            recordChatListDiagnostic("loadChats error \(result.int("code")) \(result.string("message"))")
+            // Expose anything already cached instead of hiding it behind a remote-load error.
+            fetchLoadedChats(generation: generation)
             return
         }
 
@@ -1331,12 +1365,14 @@ final class AppModel: ObservableObject {
             chatsLoading = false
             chatsLoaded = true
             chatListError = chatListFailureMessage(result)
+            recordChatListDiagnostic("getChats error \(result.int("code")) \(result.string("message"))")
             return
         }
 
         chatsLoaded = true
         chatsLoading = false
         let ids = result.int64Array("chat_ids")
+        recordChatListDiagnostic("getChats ids=\(ids.count) known=\(chatStore.count) visibleBefore=\(chats.count)")
         for id in ids where id != 0 && (chatStore[id]?.order ?? 0) == 0 {
             engine.send([
                 "@type": "getChat",
@@ -1624,6 +1660,7 @@ final class AppModel: ObservableObject {
             }
         }
         chats = ChatListLogic.sortedVisible(values)
+        if chatStore.count > 0 || !chats.isEmpty { recordChatListDiagnostic("publishChats known=\(chatStore.count) visible=\(chats.count)") }
         if let current = currentChat, let fresh = chatStore[current.id] {
             currentChat = fresh
         }

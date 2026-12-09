@@ -90,7 +90,7 @@ struct ChatListView: View {
     }
 
     private var emptyState: some View {
-        Group {
+        VStack {
             switch model.chatListState {
             case .loading:
                 VStack(spacing: 12) {
@@ -124,7 +124,32 @@ struct ChatListView: View {
             case .ready:
                 ContentUnavailableView("Нет чатов", systemImage: "bubble.left")
             }
+            ChatListDiagnosticView()
         }
+    }
+}
+
+struct ChatListDiagnosticView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Диагностика загрузки (без содержимого переписок)")
+                .font(.caption.weight(.semibold))
+            ScrollView {
+                Text(model.chatListDiagnosticReport)
+                    .font(.caption2.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 240)
+            HStack {
+                Button("Копировать") { UIPasteboard.general.string = model.chatListDiagnosticReport }
+                ShareLink(item: model.chatListDiagnosticReport)
+            }
+            .font(.caption)
+        }
+        .padding(.top, 12)
     }
 }
 

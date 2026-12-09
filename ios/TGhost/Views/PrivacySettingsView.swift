@@ -28,6 +28,28 @@ struct PrivacySettingsView: View {
     }
 }
 
+struct NotificationsSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        List {
+            ForEach(model.chats) { chat in
+                Toggle(isOn: Binding(
+                    get: { !chat.isMuted },
+                    set: { model.setChatMuted(chat.id, muted: !$0) }
+                )) {
+                    VStack(alignment: .leading) {
+                        Text(chat.title).lineLimit(1)
+                        Text(chat.kind.label).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Уведомления")
+        .task { model.loadChats() }
+    }
+}
+
 struct BlockedUsersView: View {
     @EnvironmentObject private var model: AppModel
 
@@ -50,6 +72,47 @@ struct BlockedUsersView: View {
         .navigationTitle("Заблокированные")
         .task { model.loadBlockedUsers() }
         .refreshable { model.loadBlockedUsers() }
+    }
+}
+
+struct AppearanceSettingsView: View {
+    @AppStorage("appAppearance") private var appearance = "system"
+    @AppStorage("appLanguage") private var language = "system"
+    @AppStorage("appDynamicTypeSize") private var dynamicTypeSize = "large"
+    @AppStorage("appReduceMotion") private var reduceMotion = false
+
+    var body: some View {
+        Form {
+            Section("Оформление") {
+                Picker("Тема", selection: $appearance) {
+                    Text("Как в системе").tag("system")
+                    Text("Тёмная").tag("dark")
+                    Text("Светлая").tag("light")
+                }
+                .pickerStyle(.segmented)
+                Picker("Язык", selection: $language) {
+                    Text("Как в системе").tag("system")
+                    Text("Русский").tag("ru")
+                    Text("English").tag("en")
+                }
+                Picker("Размер текста", selection: $dynamicTypeSize) {
+                    Text("XS").tag("xSmall")
+                    Text("S").tag("small")
+                    Text("M").tag("medium")
+                    Text("L").tag("large")
+                    Text("XL").tag("xLarge")
+                    Text("XXL").tag("xxLarge")
+                    Text("XXXL").tag("xxxLarge")
+                    Text("A1").tag("accessibility1")
+                    Text("A2").tag("accessibility2")
+                    Text("A3").tag("accessibility3")
+                    Text("A4").tag("accessibility4")
+                    Text("A5").tag("accessibility5")
+                }
+                Toggle("Меньше анимации", isOn: $reduceMotion)
+            }
+        }
+        .navigationTitle("Оформление и доступность")
     }
 }
 

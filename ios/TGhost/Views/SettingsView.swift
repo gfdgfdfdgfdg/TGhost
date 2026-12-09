@@ -18,9 +18,15 @@ struct SettingsView: View {
                     NavigationLink("Настройки конфиденциальности") { PrivacySettingsView().environmentObject(model) }
                     NavigationLink("Заблокированные пользователи") { BlockedUsersView().environmentObject(model) }
                 }
+                Section("Уведомления") {
+                    NavigationLink("Уведомления по чатам") { NotificationsSettingsView().environmentObject(model) }
+                }
                 Section("Данные и память") {
                     Toggle("Загружать медиа автоматически", isOn: $preferences.autoDownloadMedia)
                     NavigationLink("Хранилище TDLib") { StorageSettingsView().environmentObject(model) }
+                }
+                Section("Оформление") {
+                    NavigationLink("Оформление, язык и доступность") { AppearanceSettingsView() }
                 }
                 Section("Диагностика") {
                     LabeledContent("Клиент", value: model.appVersion)
