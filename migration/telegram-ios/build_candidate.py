@@ -1,0 +1,78 @@
+"""Build the pinned official client as an isolated, unsigned GHOSTGRAM candidate."""
+import json, os, pathlib, re, subprocess, sys
+root = pathlib.Path(__file__).resolve().parents[2]
+source = root / "upstream/Telegram-iOS"
+report = json.loads((root / "migration/telegram-ios/report.json").read_text())
+if report["blockers"]:
+    raise SystemExit("Preflight failed; refusing expensive build")
+env = dict(os.environ, DEVELOPER_DIR=report["developer_dir"])
+# Read existing user configuration without displaying it or accepting upstream sample IDs.
+secrets = (root / "ios/TGhost/App/Secrets.swift").read_text()
+api_id = re.search(r'apiId\s*(?::\s*\w+)?\s*=\s*(\d+)', secrets)
+api_hash = re.search(r'apiHash\s*(?::\s*\w+)?\s*=\s*"([^"]+)"', secrets)
+if not api_id or not api_hash:
+    raise SystemExit("Existing Telegram configuration format needs adaptation (values not logged)")
+private_values = [api_hash[1], api_id[1]]
+config_path = source / "ghostgram-build.json"
+config = json.loads((source / "build-system/template_minimal_development_configuration.json").read_text())
+config.update(bundle_id="com.testlab.tghost.upstream", api_id=api_id[1], api_hash=api_hash[1],
+              team_id="GHOSTGRAM0", is_internal_build="false", is_appstore_build="false",
+              appstore_id="0", app_specific_url_scheme="ghostgram", premium_iap_product_id="",
+              enable_siri=False, enable_icloud=False)
+config_path.write_text(json.dumps(config))
+os.chmod(config_path, 0o600)
+# Use upstream code, only adapt unsigned packaging and branding.
+make_path = source / "build-system/Make/Make.py"
+make = make_path.read_text()
+needle = "    bazel_command_line.invoke_build()"
+assert make.count(needle) == 1, "Upstream build wrapper changed; review patch"
+make = make.replace(needle, '    bazel_command_line.set_disable_provisioning_profiles()\n'
+    '    bazel_command_line.common_build_args += ["--features=-apple.codesign", "--jobs=3"]\n' + needle)
+make_path.write_text(make)
+build_path = source / "Telegram/BUILD"
+build_path.write_text(build_path.read_text().replace("<string>Telegram</string>", "<string>GHOSTGRAM</string>"))
+icon = root / "ios/TGhost/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+assert icon.is_file()
+for catalog in (source / "Telegram").rglob("*.appiconset"):
+    contents = catalog / "Contents.json"
+    if not contents.exists():
+        continue
+    metadata = json.loads(contents.read_text())
+    for item in metadata.get("images", []):
+        name = item.get("filename")
+        if not name or not name.lower().endswith(".png"):
+            continue
+        size = float(item.get("size", "1024x1024").split("x")[0])
+        scale = float(item.get("scale", "1x").rstrip("x"))
+        pixels = str(round(size * scale))
+        subprocess.run(["sips", "-z", pixels, pixels, str(icon), "--out", str(catalog / name)],
+                       check=True, stdout=subprocess.DEVNULL, env=env)
+command = ["python3", "build-system/Make/Make.py",
+           "--cacheDir=" + str(pathlib.Path.home() / "ghostgram-upstream-cache"),
+           "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
+           "--buildNumber=100", "--configuration=release_arm64"]
+try:
+    process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    for line in process.stdout:
+        for value in private_values:
+            line = line.replace(value, "[REDACTED]")
+        print(line, end="", flush=True)
+    result = process.wait()
+    if result:
+        raise SystemExit(result)
+    ipa = source / "bazel-bin/Telegram/Telegram.ipa"
+    if not ipa.is_file():
+        raise SystemExit("Build returned without an IPA")
+    import shutil, zipfile, plistlib, hashlib
+    out = root / "migration/telegram-ios/artifacts"
+    out.mkdir(exist_ok=True)
+    target = out / "GHOSTGRAM-upstream-candidate.ipa"
+    shutil.copyfile(ipa, target)
+    with zipfile.ZipFile(target) as z:
+        info = plistlib.loads(z.read("Payload/Telegram.app/Info.plist"))
+        assert info["CFBundleIdentifier"] == "com.testlab.tghost.upstream"
+        assert info["CFBundleDisplayName"] == "GHOSTGRAM"
+    (out / "SHA256.txt").write_text(hashlib.sha256(target.read_bytes()).hexdigest() + "  " + target.name + "\n")
+finally:
+    config_path.unlink(missing_ok=True)

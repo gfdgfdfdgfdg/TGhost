@@ -18,3 +18,6 @@ Reuse the complete official Telegram application architecture (TelegramCore, Tel
 
 ## Next
 Read report.json artifact. Resolve toolchain mismatch using a compatible upstream revision or a suitable standard runner, with evidence, before heavy recursive checkout. Then adapt upstream Bazel unsigned build, configuration and branding, compile a separate candidate, and verify live-account scenarios. Do not rerun the legacy IPA workflow to claim that it contains the official client.
+
+## Compatible first candidate
+Latest-head preflight run 48300655222 downloaded official source successfully but proved Xcode 27.1 unavailable; standard runner has 26.6. Selected official 12.9.3 commit 20af340d9cd99445d83dc6928cff41c708ef6da7 (2026-07-25), requiring Xcode 26.6, as the first migration candidate. Native dependencies and a full unsigned Bazel build now follow toolchain preflight. No paid runners. Candidate bundle is separate; existing API configuration read privately, source notices retained, icon/name replaced. This older base is NOT claimed to contain latest 13.5 features; update/security review required before daily-use release.

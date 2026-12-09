@@ -29,7 +29,7 @@ else:
     report["recursive_dependencies_ready"] = all(
         not line.startswith(("-", "+", "U")) for line in report["submodules"])
     if not report["recursive_dependencies_ready"]:
-        report["blockers"].append("Recursive native dependencies still need checkout before building.")
+        report["dependency_checkout_required"] = True
     report["license_files"] = [str(p.relative_to(source)) for p in source.rglob("*")
         if p.is_file() and p.name.lower() in ("license", "license.txt", "license.md", "copying")]
     installed = []
