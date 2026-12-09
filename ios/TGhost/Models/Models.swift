@@ -65,6 +65,7 @@ struct MessageItem: Identifiable, Hashable {
     let chatId: Int64
     var text: String
     var formattedEntities: [FormattedEntity] = []
+    var reactions: [MessageReaction] = []
     var isOutgoing: Bool
     var date: Date
     var kind: Kind
@@ -89,6 +90,7 @@ struct MessageItem: Identifiable, Hashable {
     var stickerFormat: String = ""
     var stickerEmoji: String = ""
     var isEdited: Bool = false
+    var isPinned: Bool = false
     var isUnread: Bool = false
     var isPending: Bool = false
     var sendFailed: Bool = false
@@ -129,12 +131,24 @@ struct MessageItem: Identifiable, Hashable {
             photoFileId: photo?.fileId,
             photoWidth: photo?.width ?? 0,
             photoHeight: photo?.height ?? 0,
-            isEdited: json.int64("edit_date") > 0
+            isEdited: json.int64("edit_date") > 0,
+            isPinned: json.bool("is_pinned")
         )
         // Read state comes from chat.last_read_outbox_message_id, not is_read.
         item.canSave = json.bool("can_be_saved")
         item.isUnread = item.isOutgoing
         item.formattedEntities = formattedEntities(from: content, type: contentType)
+        let interactionReactions = (json.dict("interaction_info") ?? [:]).dict("reactions") ?? [:]
+        item.reactions = interactionReactions.array("reactions").map { reaction in
+            let type = reaction.dict("type") ?? [:]
+            return MessageReaction(
+                type: type.string("@type"),
+                emoji: type.string("emoji"),
+                customEmojiId: type.int64("custom_emoji_id"),
+                totalCount: reaction.int("total_count"),
+                isChosen: reaction.bool("is_chosen")
+            )
+        }
         let sending = json.dict("sending_state")?.string("@type")
         item.isPending = sending == "messageSendingStatePending"
         item.sendFailed = sending == "messageSendingStateFailed"
@@ -372,6 +386,15 @@ struct TelegramSession: Identifiable {
 }
 
 // MARK: - Ответ на сообщение
+
+struct MessageReaction: Hashable, Identifiable {
+    var type: String
+    var emoji: String = ""
+    var customEmojiId: Int64 = 0
+    var totalCount: Int = 0
+    var isChosen: Bool = false
+    var id: String { type + emoji + String(customEmojiId) }
+}
 
 struct FormattedEntity: Hashable {
     var offset: Int

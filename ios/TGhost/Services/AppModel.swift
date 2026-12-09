@@ -635,6 +635,86 @@ final class AppModel: ObservableObject {
         replyTarget = nil
     }
 
+    func toggleReaction(item: MessageItem, emoji: String) {
+        let reactionType = ["@type": "reactionTypeEmoji", "emoji": emoji]
+        let chosen = item.reactions.contains { $0.type == "reactionTypeEmoji" && $0.emoji == emoji && $0.isChosen }
+        if chosen {
+            engine.send([
+                "@type": "removeMessageReaction",
+                "chat_id": item.chatId,
+                "message_id": item.id,
+                "reaction_type": reactionType,
+                "@extra": "reaction"
+            ])
+        } else {
+            engine.send([
+                "@type": "addMessageReaction",
+                "chat_id": item.chatId,
+                "message_id": item.id,
+                "reaction_type": reactionType,
+                "is_big": false,
+                "update_recent_reactions": true,
+                "@extra": "reaction"
+            ])
+        }
+    }
+
+    func toggleMessagePinned(_ item: MessageItem) {
+        if item.isPinned {
+            engine.send(["@type": "unpinChatMessage", "chat_id": item.chatId, "message_id": item.id, "@extra": "messagePinned"])
+        } else {
+            engine.send([
+                "@type": "pinChatMessage",
+                "chat_id": item.chatId,
+                "message_id": item.id,
+                "disable_notification": false,
+                "only_for_self": false,
+                "@extra": "messagePinned"
+            ])
+        }
+    }
+
+    func forwardMessage(_ item: MessageItem, to targetChatId: Int64, copyOnly: Bool = true) {
+        guard targetChatId != 0 else { return }
+        engine.send([
+            "@type": "forwardMessages",
+            "chat_id": targetChatId,
+            "topic_id": NSNull(),
+            "from_chat_id": item.chatId,
+            "message_ids": [item.id],
+            "options": [
+                "@type": "messageSendOptions",
+                "suggested_post_info": NSNull(),
+                "disable_notification": false,
+                "from_background": false,
+                "protect_content": false,
+                "allow_paid_broadcast": false,
+                "paid_message_star_count": 0,
+                "update_order_of_installed_sticker_sets": false,
+                "scheduling_state": NSNull(),
+                "effect_id": 0,
+                "sending_id": 0,
+                "only_preview": false
+            ],
+            "send_copy": copyOnly,
+            "remove_caption": false,
+            "@extra": "forwardMessage"
+        ])
+    }
+
+    func editMessage(_ item: MessageItem, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard item.isOutgoing, item.kind == .text, !trimmed.isEmpty else { return }
+        engine.send([
+            "@type": "editMessageText",
+            "chat_id": item.chatId,
+            "message_id": item.id,
+            "reply_markup": NSNull(),
+            "input_message_content": TDContent.text(trimmed),
+            "@extra": "editMessage:\(item.chatId):\(item.id)"
+        ])
+    }
+
     func deleteMessage(_ item: MessageItem, revoke: Bool) {
         engine.send([
             "@type": "deleteMessages",
@@ -892,6 +972,24 @@ final class AppModel: ObservableObject {
             let chatId = update.int64("chat_id")
             let messageId = update.int64("message_id")
             mutateMessage(chatId: chatId, messageId: messageId) { $0.isEdited = true }
+
+        case "updateMessageIsPinned":
+            mutateMessage(chatId: update.int64("chat_id"), messageId: update.int64("message_id")) { $0.isPinned = update.bool("is_pinned") }
+
+        case "updateMessageReactions":
+            let chatId = update.int64("chat_id")
+            let messageId = update.int64("message_id")
+            let reactions = update.array("reactions").map { reaction -> MessageReaction in
+                let type = reaction.dict("type") ?? [:]
+                return MessageReaction(
+                    type: type.string("@type"),
+                    emoji: type.string("emoji"),
+                    customEmojiId: type.int64("custom_emoji_id"),
+                    totalCount: reaction.int("total_count"),
+                    isChosen: reaction.bool("is_chosen")
+                )
+            }
+            mutateMessage(chatId: chatId, messageId: messageId) { $0.reactions = reactions }
 
         case "updateDeleteMessages":
             handleDeleted(update)
@@ -1283,6 +1381,14 @@ final class AppModel: ObservableObject {
 
         if extra.hasPrefix("history:") {
             handleHistory(extra: extra, result: result)
+            return
+        }
+
+        if extra.hasPrefix("editMessage:") {
+            let parts = extra.split(separator: ":")
+            let chatId = parts.count > 1 ? Int64(parts[1]) ?? result.int64("chat_id") : result.int64("chat_id")
+            let messageId = parts.count > 2 ? Int64(parts[2]) ?? result.int64("id") : result.int64("id")
+            if let item = MessageItem.from(result, chatId: chatId) { insertMessage(item, replacing: messageId) }
             return
         }
 
@@ -1732,6 +1838,8 @@ final class AppModel: ObservableObject {
             item.sendFailed = existing.sendFailed
             item.isUnread = existing.isUnread
             item.isEdited = existing.isEdited || item.isEdited
+            item.isPinned = existing.isPinned
+            item.reactions = existing.reactions
             if item.replyToId == nil {
                 item.replyToId = store[index].replyToId
                 item.replyPreview = store[index].replyPreview

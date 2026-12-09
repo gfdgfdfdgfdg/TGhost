@@ -9,6 +9,8 @@ struct ChatView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var viewingPhoto: String?
     @State private var deleting: MessageItem?
+    @State private var editing: MessageItem?
+    @State private var forwarding: MessageItem?
     @State private var photoLoading = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var composerFocused: Bool
@@ -72,6 +74,13 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(item: $editing) { message in
+            EditMessageView(message: message) { model.editMessage(message, text: $0); editing = nil }
+                .environmentObject(model)
+        }
+        .sheet(item: $forwarding) { message in
+            ForwardMessageView(message: message).environmentObject(model)
+        }
         .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             if let item = deleting {
                 Button("Удалить у меня", role: .destructive) { model.deleteMessage(item, revoke: false); deleting = nil }
@@ -107,6 +116,14 @@ struct ChatView: View {
                                 Button("Ответить", systemImage: "arrowshape.turn.up.left") {
                                     model.replyTarget = ReplyTarget(id: message.id, sender: message.senderName ?? chat.title, preview: message.text)
                                     composerFocused = true
+                                }
+                                Button("Переслать", systemImage: "arrowshape.turn.up.right") { forwarding = message }
+                                Button(message.isPinned ? "Открепить сообщение" : "Закрепить сообщение", systemImage: message.isPinned ? "pin.slash" : "pin") { model.toggleMessagePinned(message) }
+                                Button("👍 Реакция") { model.toggleReaction(item: message, emoji: "👍") }
+                                Button("❤️ Реакция") { model.toggleReaction(item: message, emoji: "❤️") }
+                                Button("🔥 Реакция") { model.toggleReaction(item: message, emoji: "🔥") }
+                                if message.isOutgoing && message.kind == .text {
+                                    Button("Редактировать", systemImage: "pencil") { editing = message }
                                 }
                                 if message.canSave {
                                     Button("Копировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
@@ -184,6 +201,62 @@ struct ChatView: View {
         guard let last = model.messages.last else { return }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
             proxy.scrollTo(last.id, anchor: .bottom)
+        }
+    }
+}
+
+struct ForwardMessageView: View {
+    let message: MessageItem
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        NavigationStack {
+            List(filteredChats) { chat in
+                Button {
+                    model.forwardMessage(message, to: chat.id)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Avatar(title: chat.title, seed: chat.id, photoPath: chat.photoPath, size: 36)
+                        Text(chat.title).lineLimit(1)
+                    }
+                }
+            }
+            .navigationTitle("Переслать")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } } }
+        }
+    }
+
+    private var filteredChats: [ChatSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.isEmpty { return model.chats }
+        return model.chats.filter { $0.title.lowercased().contains(trimmed) }
+    }
+}
+
+struct EditMessageView: View {
+    let message: MessageItem
+    let onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            Form { TextField("Сообщение", text: $text, axis: .vertical).lineLimit(3...12) }
+                .navigationTitle("Редактировать")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") { onSave(text); dismiss() }
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .onAppear { text = message.text }
         }
     }
 }
@@ -267,6 +340,20 @@ struct MessageBubble: View {
                 if let preview = message.replyPreview {
                     Text("↪ " + preview).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                 }
+                if !message.reactions.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(message.reactions) { reaction in
+                            Button { model.toggleReaction(item: message, emoji: reaction.emoji) } label: {
+                                Text("\(reaction.emoji.isEmpty ? "✨" : reaction.emoji) \(reaction.totalCount)")
+                                    .font(.caption2)
+                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                    .background(Capsule().fill(reaction.isChosen ? Palette.emerald.opacity(0.35) : Color.white.opacity(0.08)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(reaction.type != "reactionTypeEmoji" || reaction.emoji.isEmpty)
+                        }
+                    }
+                }
                 if message.text.isEmpty {
                     if message.kind != .photo {
                         Text("Неподдерживаемое сообщение")
@@ -283,6 +370,7 @@ struct MessageBubble: View {
 
                 HStack(spacing: 4) {
                     if message.isEdited { Text("изм.").font(.caption2) }
+                    if message.isPinned { Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Закреплено") }
                     Text(Self.time.string(from: message.date))
                         .font(.system(size: 9))
                     if message.isOutgoing {
