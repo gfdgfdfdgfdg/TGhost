@@ -6,6 +6,16 @@ report = json.loads((root / "migration/telegram-ios/report.json").read_text())
 if report["blockers"]:
     raise SystemExit("Preflight failed; refusing expensive build")
 env = dict(os.environ, DEVELOPER_DIR=report["developer_dir"])
+# The upstream single checksum is for arm64. Pin the official Intel release digest,
+# verified from bazelbuild/bazel release 8.4.2 asset metadata; never disable verification.
+import platform
+if platform.machine() == "x86_64":
+    versions_path = source / "versions.json"
+    versions = json.loads(versions_path.read_text())
+    assert versions["bazel"].split(":")[0] == "8.4.2"
+    versions["bazel"] = "8.4.2:ce73346274c379f77880db8bd8b9c8569885fe56f19386173760949da9078df0"
+    versions_path.write_text(json.dumps(versions, indent=2))
+
 # Read existing user configuration without displaying it or accepting upstream sample IDs.
 secrets = (root / "ios/TGhost/App/Secrets.swift").read_text()
 api_id = re.search(r'apiId\s*(?::\s*\w+)?\s*=\s*(\d+)', secrets)
