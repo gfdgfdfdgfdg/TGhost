@@ -39,7 +39,12 @@ jobs:
           restore-keys: |
             bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Metal Toolchain
-        run: sudo xcodebuild -downloadComponent MetalToolchain
+        run: |
+          xcode-select -p
+          xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -checkFirstLaunchStatus
+          xcrun -find metal
+          xcrun metal -v
       - name: Build isolated unsigned official-client candidate
         run: python3 migration/telegram-ios/build_candidate.py
       - uses: actions/upload-artifact@v4
