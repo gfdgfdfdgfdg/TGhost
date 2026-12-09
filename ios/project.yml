@@ -39,8 +39,8 @@ targets:
       path: TGhost/Resources/Info.plist
       properties:
         CFBundleDisplayName: GHOSTGRAM
-        CFBundleShortVersionString: "0.2.1"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "0.2.2"
+        CFBundleVersion: "6"
         UIUserInterfaceStyle: Automatic
         UILaunchScreen:
           UIColorName: LaunchBackground
@@ -60,4 +60,5 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: NO
+
 

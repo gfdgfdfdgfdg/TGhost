@@ -15,3 +15,8 @@
 - Existing tracked API configuration retained per user's explicit instruction; no new credential values may appear in reports.
 - TDLib, TDLibFramework, Lucide and Lottie notices are bundled. Transitive binary dependencies (OpenSSL/zlib etc.) still need a full distribution review.
 - Optional simulator authorization smoke did not produce a screenshot. On run 48202215182 iPhone 17 Pro failed data migration/boot (Status=4294967295; terminal Finished); xcodebuild then reported no matching destination. The overall run can still be `success` because this step is `continue-on-error`; it is not counted as simulator verification. No screenshots, accessibility audit, 60/120Hz measurements, or physical-device tests yet.
+
+
+## 2026-12-09 — Empty chat-list root cause, 0.2.2 build 6
+Confirmed against pinned tdlib/td@96f502d3 td_api.tl: chatPosition has `list`, while loadChats/getChats requests have `chat_list`. Both snapshot and update parsing incorrectly read chat_list, leaving every order zero and hiding fetched chats. Existing tests duplicated that incorrect field. Corrected shared parser and routed updateChatPosition through it; request payloads unchanged. Added raw JSON regression coverage for visible snapshot, live position, archive exclusion and removal. Preserves prior build 5 features, database, sessions and bundle ID. CI validation pending; real account/device verification remains required.
+

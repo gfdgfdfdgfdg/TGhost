@@ -136,7 +136,7 @@ final class AppModel: ObservableObject {
     let ghost = GhostSettings.shared
     let deviceModel = "iPhone"
     let systemVersion = UIDevice.current.systemVersion
-    let appVersion = "GHOSTGRAM 0.2.1"
+    let appVersion = "GHOSTGRAM 0.2.2"
 
     private let engine = TDEngine()
     private var chatStore: [Int64: ChatSummary] = [:]
@@ -926,10 +926,9 @@ final class AppModel: ObservableObject {
                 recordChatListDiagnostic("updateChatPosition ignored id=\(chatId) known=\(chatStore[chatId] != nil)")
                 return
             }
-            let listType = (position.dict("chat_list") ?? [:]).string("@type")
-            if listType == ChatListLogic.mainListType {
-                summary.order = position.int64("order")
-                summary.isPinned = position.bool("is_pinned")
+            if let main = ChatListLogic.mainPosition(in: [position]) {
+                summary.order = main.order
+                summary.isPinned = main.isPinned
                 recordChatListDiagnostic("updateChatPosition id=\(chatId) order=\(summary.order) pinned=\(summary.isPinned)")
             }
             chatStore[chatId] = summary
@@ -2065,4 +2064,5 @@ enum ChatFolder: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+
 

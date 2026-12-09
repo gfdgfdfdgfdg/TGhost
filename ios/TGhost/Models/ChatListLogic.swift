@@ -10,7 +10,8 @@ enum ChatListLogic {
 
     static func mainPosition(in positions: [[String: Any]]) -> Position? {
         guard let main = positions.first(where: {
-            ($0.dict("chat_list") ?? [:]).string("@type") == mainListType
+            // chatPosition uses `list`; only requests such as loadChats use `chat_list`.
+            ($0.dict("list") ?? [:]).string("@type") == mainListType
         }) else { return nil }
         return Position(order: main.int64("order"), isPinned: main.bool("is_pinned"))
     }
@@ -26,3 +27,4 @@ enum ChatListLogic {
             }
     }
 }
+

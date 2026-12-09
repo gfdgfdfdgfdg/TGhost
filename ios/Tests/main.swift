@@ -77,13 +77,32 @@ check(sortedChats.map(\.id) == [2, 4, 3, 5], "TDLib order/id descending, order z
 check(sortedChats.first?.order == Int64.max, "chat order retains int64 precision")
 
 let positions: [[String: Any]] = [
-    ["chat_list": ["@type": "chatListArchive"], "order": "999", "is_pinned": true],
-    ["chat_list": ["@type": "chatListMain"], "order": "9223372036854775807", "is_pinned": false],
+    ["list": ["@type": "chatListArchive"], "order": "999", "is_pinned": true],
+    ["list": ["@type": "chatListMain"], "order": "9223372036854775807", "is_pinned": false],
 ]
 check(ChatListLogic.mainPosition(in: positions)?.order == Int64.max, "main-list int64 string order parsed exactly")
 check(ChatListLogic.mainPosition(in: positions)?.isPinned == false, "archive pinned flag cannot replace main pinned flag")
 check(ChatListLogic.mainPosition(in: []) == nil, "absent main position is not an explicit removal")
-let removedPosition: [[String: Any]] = [["chat_list": ["@type": "chatListMain"], "order": 0, "is_pinned": false]]
+let removedPosition: [[String: Any]] = [["list": ["@type": "chatListMain"], "order": 0, "is_pinned": false]]
 check(ChatListLogic.mainPosition(in: removedPosition)?.order == 0, "explicit order zero removes a chat")
-check(ChatListLogic.mainPosition(in: [["chat_list": ["@type": "chatListMain"], "order": "9223372036854775807"]])?.order == Int64.max, "string int64 order")
+check(ChatListLogic.mainPosition(in: [["list": ["@type": "chatListMain"], "order": "9223372036854775807"]])?.order == Int64.max, "string int64 order")
 print("Chat-list protocol tests complete")
+
+// Wire-format regression based on tdlib/td@96f502d3 td_api.tl:
+// chatPosition list:ChatList order:int64 is_pinned:Bool source:ChatSource = ChatPosition;
+// Synthetic IDs/text only; no account data. Keep JSON keys independent of app builders.
+let wireChat = try JSONSerialization.jsonObject(with: Data(#"{"@type":"updateNewChat","chat":{"id":42,"positions":[{"@type":"chatPosition","list":{"@type":"chatListMain"},"order":"9223372036854775807","is_pinned":false}]}}"#.utf8)) as! [String: Any]
+let snapshotPosition = ChatListLogic.mainPosition(in: wireChat.dict("chat")!.array("positions"))
+check(snapshotPosition != nil, "real chatPosition.list schema recognizes existing chat")
+var wireSummary = testChat(id: 42, order: snapshotPosition?.order ?? 0)
+check(ChatListLogic.sortedVisible([wireSummary]).map(\.id) == [42], "received snapshot becomes visible instead of false empty list")
+let wireUpdate = try JSONSerialization.jsonObject(with: Data(#"{"@type":"updateChatPosition","chat_id":42,"position":{"@type":"chatPosition","list":{"@type":"chatListMain"},"order":"1234567890123456789","is_pinned":true}}"#.utf8)) as! [String: Any]
+let changedPosition = ChatListLogic.mainPosition(in: [wireUpdate.dict("position")!])!
+wireSummary.order = changedPosition.order
+wireSummary.isPinned = changedPosition.isPinned
+check(wireSummary.order == 1234567890123456789 && wireSummary.isPinned, "live position update uses same schema as snapshot")
+check(ChatListLogic.mainPosition(in: [["list": ["@type": "chatListArchive"], "order": "123"]]) == nil, "archive-only position does not leak into main list")
+check(ChatListLogic.mainPosition(in: [["chat_list": ["@type": "chatListMain"], "order": "123"]]) == nil, "request field chat_list is not a valid chatPosition field")
+wireSummary.order = ChatListLogic.mainPosition(in: [["list": ["@type": "chatListMain"], "order": "0"]])!.order
+check(ChatListLogic.sortedVisible([wireSummary]).isEmpty, "live order zero removes formerly visible chat")
+
