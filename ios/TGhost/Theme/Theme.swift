@@ -79,6 +79,7 @@ struct AppBackground: View {
     @State private var phase: CGFloat = 0
 
     var body: some View {
+        GeometryReader { geometry in
         ZStack {
             Palette.obsidian
 
@@ -100,7 +101,12 @@ struct AppBackground: View {
                 endPoint: .bottom
             )
         }
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        .clipped()
+        }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .onAppear {
             guard !reduceMotion, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
             withAnimation(.easeInOut(duration: 10).repeatForever(autoreverses: true)) {
@@ -115,6 +121,7 @@ struct ChatBackground: View {
     let seed: Int64
 
     var body: some View {
+        GeometryReader { geometry in
         ZStack {
             Palette.obsidian
             Circle()
@@ -128,7 +135,12 @@ struct ChatBackground: View {
                 .blur(radius: 180)
                 .offset(x: -180, y: 320)
         }
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        .clipped()
+        }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -525,3 +537,4 @@ enum Haptics {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 }
+

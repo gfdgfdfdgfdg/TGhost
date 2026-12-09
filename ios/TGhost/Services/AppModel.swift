@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
     let ghost = GhostSettings.shared
     let deviceModel = "iPhone"
     let systemVersion = UIDevice.current.systemVersion
-    let appVersion = "GHOSTGRAM 0.2.0"
+    let appVersion = "GHOSTGRAM 0.2.1"
 
     private let engine = TDEngine()
     private var chatStore: [Int64: ChatSummary] = [:]

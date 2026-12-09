@@ -5,8 +5,6 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
-
             Group {
                 switch model.stage {
                 case .booting:
@@ -25,6 +23,8 @@ struct RootView: View {
             }
             .transition(.opacity.combined(with: .scale(scale: 0.985)))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { AppBackground() }
         .preferredColorScheme(.dark)
         .tint(Palette.emerald)
         .animation(.easeInOut(duration: 0.34), value: model.stage)
@@ -96,3 +96,4 @@ struct FailureView: View {
         .onAppear { withAnimation(.easeOut(duration: 0.4)) { appeared = true } }
     }
 }
+
