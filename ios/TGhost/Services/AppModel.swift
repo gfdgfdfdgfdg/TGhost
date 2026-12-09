@@ -85,6 +85,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var privacyLevels: [String: PrivacyLevel] = [:]
     @Published private(set) var blockedUsers: [UserProfile] = []
     @Published private(set) var searchResults: [ChatSummary] = []
+    @Published private(set) var messageSearchResults: [MessageItem] = []
     @Published private(set) var deletedCount = 0
     @Published private(set) var connectionText = "Подключение…"
     @Published private(set) var typingText: String?
@@ -800,11 +801,31 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func searchAll(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { messageSearchResults = []; return }
+        let generation = UUID().uuidString
+        messageSearchResults = []
+        engine.send([
+            "@type": "searchMessages",
+            "chat_list": ["@type": ChatListLogic.mainListType],
+            "query": trimmed,
+            "offset": "",
+            "limit": 50,
+            "filter": ["@type": "searchMessagesFilterEmpty"],
+            "chat_type_filter": NSNull(),
+            "min_date": 0,
+            "max_date": 0,
+            "@extra": "searchMessages:\(generation)"
+        ])
+    }
+
     func clearSearch() {
         searchTask?.cancel()
         searchGeneration = UUID().uuidString
         pendingSearchIds = []
         searchResults = []
+        messageSearchResults = []
         pendingSearchIds = []
     }
 
@@ -1404,6 +1425,15 @@ final class AppModel: ObservableObject {
             insertMessage(item)
             bumpChat(with: item)
             registerMedia(for: item, chatId: chatId, autoDownload: true)
+            return
+        }
+
+        if extra.hasPrefix("searchMessages:") {
+            messageSearchResults = result.array("messages").compactMap { json in
+                guard var item = MessageItem.from(json) else { return nil }
+                item.senderName = name(for: item.senderId)
+                return item
+            }
             return
         }
 

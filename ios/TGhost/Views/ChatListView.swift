@@ -4,6 +4,7 @@ struct ChatListView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
     @State private var path: [ChatSummary] = []
+    @State private var globalSearch = false
 
     private var displayedChats: [ChatSummary] { query.isEmpty ? model.chats : model.searchResults }
 
@@ -25,6 +26,13 @@ struct ChatListView: View {
             .navigationDestination(for: ChatSummary.self) { chat in
                 ChatView(chat: chat)
             }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { globalSearch = true } label: { Image(systemName: "magnifyingglass") }
+                        .accessibilityLabel("Глобальный поиск")
+                }
+            }
+            .sheet(isPresented: $globalSearch) { GlobalSearchView().environmentObject(model) }
             .task { model.loadChats() }
         }
     }

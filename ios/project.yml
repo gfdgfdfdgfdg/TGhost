@@ -40,7 +40,7 @@ targets:
       properties:
         CFBundleDisplayName: GHOSTGRAM
         CFBundleShortVersionString: "0.2.1"
-        CFBundleVersion: "4"
+        CFBundleVersion: "5"
         UIUserInterfaceStyle: Automatic
         UILaunchScreen:
           UIColorName: LaunchBackground

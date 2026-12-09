@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 build 5 development
+- Render real video/animation/video-note, voice/audio, documents, WEBP stickers, animated TGS stickers via Lottie, WEBM stickers, formatted text, standard/custom emoji where renderable; download media; send documents.
+- Add reactions, edit own text, forwarding, message pinning.
+- Add own/other profiles, profile editing + avatar, contact creation/add, blocked users, privacy rules, per-chat notification controls, TDLib storage/data controls.
+- Add appearance, language, Dynamic Type, reduce-motion settings; system dark/light.
+- Add global message/chat/contact search; chat pinned/muted actions.
+- Keep unverified playback/protected-content/server-permission/custom-emoji limitations explicit; no calls/multi-account/full cloud sync fake controls.
+- Add shareable safe chat-list diagnostics; always query cached chats first; broader recovery.
+- Bump build to 5; app code requires CI verification; no real-account verification claimed.
+
 ## 0.2.1 build 4 development
 - Fix main-list loading across repeated TDLib pages (safety bound: 50 pages; explicit error at cap), retain explicit chat-position removals; never erase newer order when an incoming snapshot omits chatListMain; getChats request limit is 500, not a claim that every account has been tested.
 - Sort visible chats by signed int64 order/id descending; remove incorrect pinned/date overrides; retain archive/folder data untouched.
