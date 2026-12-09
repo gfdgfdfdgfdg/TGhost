@@ -26,42 +26,21 @@ struct MainTabsView: View {
 
 struct GhostCenterView: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject private var preferences = GhostSettings.shared
     @State private var confirmClear = false
-
     var body: some View {
         List {
-            Section("Ghost Mode") {
-                Toggle("Включить Ghost", isOn: ghostBinding(\.masterEnabled))
-                if preferences.masterEnabled {
-                    Toggle("Не отмечать сообщения прочитанными", isOn: ghostBinding(\.hideReadReceipts))
-                    Toggle("Скрыть мой онлайн", isOn: ghostBinding(\.hideOnline))
-                    Toggle("Не отправлять «печатает…»", isOn: ghostBinding(\.hideTyping))
-                    Toggle("Хранить удалённые сообщения локально", isOn: ghostBinding(\.keepDeleted))
-                }
-                LabeledContent("Активные функции", value: "\(preferences.activeFeatureCount)")
-            }
-            Section("Ограничения") {
-                Text("Работают только штатные возможности приложения. Не обходятся protected content, self-destruct, secret chats, серверные права и настройки приватности собеседника. Хранение удалённых сообщений работает только для уже полученного контента с `can_be_saved`, не для защищённых и секретных чатов.")
-                Text("Не реализованы: запись звонков в галерею, скрытие уведомлений, полностью анонимный режим, AyuGram anti-recall за пределами локально полученных сообщений, отметки внешним наблюдателям.")
-            }
             Section("Локальные данные") {
-                LabeledContent("Сохранённых удалённых", value: "\(model.deletedCount)")
-                Button("Очистить сохранённые удалённые", role: .destructive) { confirmClear = true }
-                    .disabled(model.deletedCount == 0)
+                Text("Зашифрованный архив собственных данных ещё не реализован. Новые удалённые сообщения не сохраняются.")
+                Button("Очистить архив прежней версии", role: .destructive) { confirmClear = true }
+            }
+            Section("Приватность Telegram") {
+                Text("GHOSTGRAM сохраняет штатные статусы прочтения, активности и набора текста. Ограничения на сохранение и удаление контента соблюдаются.")
             }
         }
         .navigationTitle("Ghost")
-        .confirmationDialog("Удалить локальный архив без возможности восстановления?", isPresented: $confirmClear, titleVisibility: .visible) {
+        .confirmationDialog("Удалить прежний локальный архив без возможности восстановления?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Удалить архив", role: .destructive) { model.clearDeletedArchive() }
         }
-    }
-
-    private func ghostBinding(_ keyPath: ReferenceWritableKeyPath<GhostSettings, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { preferences[keyPath: keyPath] },
-            set: { preferences[keyPath: keyPath] = $0; model.applyGhostSettings() }
-        )
     }
 }
 

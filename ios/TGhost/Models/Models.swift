@@ -369,11 +369,6 @@ struct UserProfile: Equatable, Identifiable {
     }
 }
 
-struct TelegramReportOption: Identifiable, Hashable {
-    let id: String
-    let text: String
-}
-
 struct TelegramSession: Identifiable {
     let id: Int64
     let isCurrent: Bool

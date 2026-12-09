@@ -59,14 +59,15 @@ final class GhostSettings: ObservableObject {
 
     // MARK: - Действующие значения
 
-    var effectiveReadReceiptsOff: Bool { masterEnabled && hideReadReceipts }
-    var effectiveHideOnline: Bool { masterEnabled && hideOnline }
-    var effectiveHideTyping: Bool { masterEnabled && hideTyping }
-    /// Only voluntary retention of content already delivered to this device; protected/self-destruct content is excluded.
-    var effectiveKeepDeleted: Bool { masterEnabled && keepDeleted }
+    // Legacy preferences remain readable for migration, but no longer alter
+    // Telegram privacy semantics or retain deleted content (API terms §1.4).
+    var effectiveReadReceiptsOff: Bool { false }
+    var effectiveHideOnline: Bool { false }
+    var effectiveHideTyping: Bool { false }
+    var effectiveKeepDeleted: Bool { false }
 
     var activeFeatureCount: Int {
-        [hideReadReceipts, hideOnline, hideTyping, keepDeleted].filter { $0 }.count + (autoDownloadMedia ? 0 : 0)
+        return 0
     }
 
     private func save(_ value: Bool, _ key: String) {
