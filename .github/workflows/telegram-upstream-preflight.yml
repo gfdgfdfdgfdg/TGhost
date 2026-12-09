@@ -31,6 +31,13 @@ jobs:
       - name: Fetch pinned native dependencies
         working-directory: upstream/Telegram-iOS
         run: git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Restore Bazel cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ghostgram-upstream-cache
+          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
+          restore-keys: |
+            bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-
       - name: Build isolated unsigned official-client candidate
         run: python3 migration/telegram-ios/build_candidate.py
       - uses: actions/upload-artifact@v4
