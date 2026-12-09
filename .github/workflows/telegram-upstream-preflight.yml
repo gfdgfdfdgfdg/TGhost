@@ -38,6 +38,8 @@ jobs:
           key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
           restore-keys: |
             bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Metal Toolchain
+        run: sudo xcodebuild -downloadComponent MetalToolchain
       - name: Build isolated unsigned official-client candidate
         run: python3 migration/telegram-ios/build_candidate.py
       - uses: actions/upload-artifact@v4
