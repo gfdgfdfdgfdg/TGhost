@@ -1,11 +1,11 @@
 {
-  "repository": "TelegramMessenger/Telegram-iOS",
-  "commit": "20af340d9cd99445d83dc6928cff41c708ef6da7",
-  "app_version": "12.9.3",
+  "repository": "ichmagmaus111/ghostgram",
+  "commit": "0622057a4f745a4a0e4ae81e13adeedc7651cead",
+  "app_version": "13.0",
   "xcode": "26.6",
   "macos": "26",
   "source_path": "upstream/Telegram-iOS",
-  "status": "source-integration-only",
+  "status": "ghostgram-feature-integration",
   "legacy_bundle_id": "com.testlab.tghost",
   "candidate_bundle_id": "com.testlab.tghost.upstream"
 }

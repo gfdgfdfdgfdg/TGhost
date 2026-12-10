@@ -9,9 +9,9 @@ lock = json.loads((root / "migration/telegram-ios/upstream.lock.json").read_text
 source = root / lock["source_path"]
 output = root / "migration/telegram-ios/report.json"
 report = {"repository": lock["repository"], "expected_commit": lock["commit"],
-          "stage": "source-integration-only", "ipa_built": False, "blockers": []}
+          "stage": "ghostgram-feature-integration", "ipa_built": False, "blockers": []}
 if not source.is_dir():
-    report["blockers"].append("Official source checkout is missing.")
+    report["blockers"].append("Ghostgram source checkout is missing.")
 else:
     report["actual_commit"] = subprocess.check_output(
         ["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
@@ -20,7 +20,7 @@ else:
     versions = json.loads((source / "versions.json").read_text())
     report["upstream_versions"] = versions
     required = ["Telegram", "submodules/TelegramCore", "submodules/TelegramUI",
-                "submodules/Postbox", "submodules/TgVoipWebrtc", "submodules/TelegramCallsUI"]
+                "submodules/Postbox", "submodules/TgVoipWebrtc", "submodules/TelegramCallsUI",\n                "Ghostgram/GGCore", "Ghostgram/GGHooks", "Ghostgram/GGSettingsUI",\n                "Ghostgram/Features/AntiDelete", "Ghostgram/Features/GhostMode"]
     report["source_components"] = {p: (source / p).is_dir() for p in required}
     if not all(report["source_components"].values()):
         report["blockers"].append("Expected official source components are missing.")

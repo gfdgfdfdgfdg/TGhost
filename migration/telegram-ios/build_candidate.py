@@ -12,8 +12,8 @@ import platform
 if platform.machine() == "x86_64":
     versions_path = source / "versions.json"
     versions = json.loads(versions_path.read_text())
-    assert versions["bazel"].split(":")[0] == "8.4.2"
-    versions["bazel"] = "8.4.2:ce73346274c379f77880db8bd8b9c8569885fe56f19386173760949da9078df0"
+    assert versions["bazel"].split(":")[0] == "9.2.0"
+    versions["bazel"] = "9.2.0:14c9bcb01303b38192e0e2895051c1bcf19bf89d7e416f5aeeeb48b6b624cfbf"
     versions_path.write_text(json.dumps(versions, indent=2))
 
 # Read existing user configuration without displaying it or accepting upstream sample IDs.

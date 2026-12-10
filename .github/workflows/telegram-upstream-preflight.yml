@@ -1,4 +1,4 @@
-name: Official Telegram migration preflight
+name: GHOSTGRAM native feature build
 on:
   push:
     branches: [migration/telegram-ios]
@@ -18,11 +18,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch pinned official source
+      - name: Fetch pinned Ghostgram source
         uses: actions/checkout@v4
         with:
-          repository: TelegramMessenger/Telegram-iOS
-          ref: 20af340d9cd99445d83dc6928cff41c708ef6da7
+          repository: ichmagmaus111/ghostgram
+          ref: 0622057a4f745a4a0e4ae81e13adeedc7651cead
           path: upstream/Telegram-iOS
           persist-credentials: false
           submodules: false
@@ -46,7 +46,7 @@ jobs:
           xcodebuild -checkFirstLaunchStatus
           xcrun -find metal
           xcrun metal -v
-      - name: Build isolated unsigned official-client candidate
+      - name: Build unsigned GHOSTGRAM feature candidate
         run: python3 migration/telegram-ios/build_candidate.py
       - name: Save Bazel cache
         if: always()
