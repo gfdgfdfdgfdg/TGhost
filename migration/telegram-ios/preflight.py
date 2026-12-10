@@ -20,7 +20,9 @@ else:
     versions = json.loads((source / "versions.json").read_text())
     report["upstream_versions"] = versions
     required = ["Telegram", "submodules/TelegramCore", "submodules/TelegramUI",
-                "submodules/Postbox", "submodules/TgVoipWebrtc", "submodules/TelegramCallsUI",\n                "Ghostgram/GGCore", "Ghostgram/GGHooks", "Ghostgram/GGSettingsUI",\n                "Ghostgram/Features/AntiDelete", "Ghostgram/Features/GhostMode"]
+                "submodules/Postbox", "submodules/TgVoipWebrtc", "submodules/TelegramCallsUI",
+                "Ghostgram/GGCore", "Ghostgram/GGHooks", "Ghostgram/GGSettingsUI",
+                "Ghostgram/Features/AntiDelete", "Ghostgram/Features/GhostMode"]
     report["source_components"] = {p: (source / p).is_dir() for p in required}
     if not all(report["source_components"].values()):
         report["blockers"].append("Expected official source components are missing.")
@@ -52,6 +54,7 @@ report["remaining_release_gates"] = [
     "Validate signing/app groups/keychain/notification and CallKit entitlements.",
     "Keep candidate separate from installed TDLib app until storage migration is verified.",
     "Verify authorization, chats, profiles, privacy and calls on physical iPhone."]
-output.write_text(json.dumps(report, indent=2) + "\n")
+output.write_text(json.dumps(report, indent=2) + "
+                ")
 print(json.dumps(report, indent=2))
 sys.exit(1 if report["blockers"] else 0)
