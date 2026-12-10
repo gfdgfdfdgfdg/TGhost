@@ -67,8 +67,8 @@ fallback_helper = '''private func ghostgramSharedContainerURL(appGroupName: Stri
 }
 
 '''
-app_delegate = app_delegate.replace(fallback_helper_anchor, fallback_helper + fallback_helper_anchor, 1)
 app_delegate = app_delegate.replace(container_lookup, "ghostgramSharedContainerURL(appGroupName: appGroupName)")
+app_delegate = app_delegate.replace(fallback_helper_anchor, fallback_helper + fallback_helper_anchor, 1)
 app_delegate_path.write_text(app_delegate)
 
 # Use upstream code, only adapt unsigned packaging and branding.
