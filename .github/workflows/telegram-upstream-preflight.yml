@@ -30,7 +30,10 @@ jobs:
         run: python3 migration/telegram-ios/preflight.py
       - name: Fetch pinned native dependencies
         working-directory: upstream/Telegram-iOS
-        run: git submodule update --init --recursive --depth 1 --jobs 4
+        run: |
+          git submodule set-url submodules/rlottie/rlottie https://github.com/TelegramMessenger/rlottie.git
+          git submodule set-url submodules/TgVoipWebrtc/tgcalls https://github.com/TelegramMessenger/tgcalls.git
+          git submodule update --init --recursive --depth 1 --jobs 4
       - name: Restore Bazel cache
         id: bazel-cache
         uses: actions/cache/restore@v4
