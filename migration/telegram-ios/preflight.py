@@ -25,7 +25,7 @@ else:
                 "Ghostgram/Features/AntiDelete", "Ghostgram/Features/GhostMode"]
     report["source_components"] = {p: (source / p).is_dir() for p in required}
     if not all(report["source_components"].values()):
-        report["blockers"].append("Expected official source components are missing.")
+        report["blockers"].append("Expected Ghostgram source components are missing.")
     report["submodules"] = subprocess.check_output(
         ["git", "-C", str(source), "submodule", "status"], text=True).splitlines()
     report["recursive_dependencies_ready"] = all(
@@ -54,7 +54,6 @@ report["remaining_release_gates"] = [
     "Validate signing/app groups/keychain/notification and CallKit entitlements.",
     "Keep candidate separate from installed TDLib app until storage migration is verified.",
     "Verify authorization, chats, profiles, privacy and calls on physical iPhone."]
-output.write_text(json.dumps(report, indent=2) + "
-                ")
+output.write_text(json.dumps(report, indent=2) + "\n")
 print(json.dumps(report, indent=2))
 sys.exit(1 if report["blockers"] else 0)
