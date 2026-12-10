@@ -71,6 +71,16 @@ app_delegate = app_delegate.replace(container_lookup, "ghostgramSharedContainerU
 app_delegate = app_delegate.replace(fallback_helper_anchor, fallback_helper + fallback_helper_anchor, 1)
 app_delegate_path.write_text(app_delegate)
 
+# Make the already-implemented Ghostgram feature suite prominent in Telegram Settings.
+# The feature modules and hooks stay upstream-owned; this only fixes their entry point title
+# and placement so users do not mistake the candidate for an unmodified Telegram build.
+settings_ui_path = source / "Ghostgram/GGSettingsUI/Sources/GGSettingsUI.swift"
+settings_ui = settings_ui_path.read_text()
+settings_ui = settings_ui.replace("placement: .ownSectionAfterMyProfile,", "placement: .aboveMyProfile,", 1)
+settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"Ghost Функции\"", 1)
+assert "return \"Ghost Функции\"" in settings_ui, "Ghost settings entry patch did not apply"
+settings_ui_path.write_text(settings_ui)
+
 # Use upstream code, only adapt unsigned packaging and branding.
 make_path = source / "build-system/Make/Make.py"
 make = make_path.read_text()
@@ -100,7 +110,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "ghostgram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=101", "--configuration=release_arm64"]
+           "--buildNumber=102", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -117,7 +127,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "GHOSTGRAM-TelegramBase-12.9.3-SideloadlyFix-ARM64.ipa"
+    target = out / "GHOSTGRAM-TelegramBase-12.9.3-GhostFeatures-build102-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
