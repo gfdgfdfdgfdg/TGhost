@@ -40,6 +40,37 @@ end = profile_text.index("    # Create intermediate file", start)
 profile_text = profile_text[:start] + "    if not profile_artifact:\n        return struct(bundle_files = [])\n\n" + profile_text[end:]
 profile_rule.write_text(profile_text)
 
+# A free/Sideloadly signature commonly cannot preserve the App Group entitlement.
+# Telegram normally aborts UI initialization when the shared container is absent,
+# leaving a black window. Keep the signed build's App Group when available, but
+# fall back to an app-private Application Support directory for the main app.
+app_delegate_path = source / "submodules/TelegramUI/Sources/AppDelegate.swift"
+app_delegate = app_delegate_path.read_text()
+container_lookup = "FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)"
+assert container_lookup in app_delegate, "Telegram AppDelegate container lookup changed; review fallback patch"
+fallback_helper_anchor = "private func legacyDocumentsPath() -> String {"
+assert fallback_helper_anchor in app_delegate, "Telegram AppDelegate helper anchor changed"
+fallback_helper = '''private func ghostgramSharedContainerURL(appGroupName: String) -> URL? {
+    if let sharedUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) {
+        return sharedUrl
+    }
+    guard let applicationSupportUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+        return nil
+    }
+    let fallbackUrl = applicationSupportUrl.appendingPathComponent("GhostgramShared", isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: fallbackUrl, withIntermediateDirectories: true)
+        return fallbackUrl
+    } catch {
+        return nil
+    }
+}
+
+'''
+app_delegate = app_delegate.replace(fallback_helper_anchor, fallback_helper + fallback_helper_anchor, 1)
+app_delegate = app_delegate.replace(container_lookup, "ghostgramSharedContainerURL(appGroupName: appGroupName)")
+app_delegate_path.write_text(app_delegate)
+
 # Use upstream code, only adapt unsigned packaging and branding.
 make_path = source / "build-system/Make/Make.py"
 make = make_path.read_text()
@@ -69,7 +100,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "ghostgram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=100", "--configuration=release_arm64"]
+           "--buildNumber=101", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -86,7 +117,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "GHOSTGRAM-TelegramBase-12.9.3-ARM64.ipa"
+    target = out / "GHOSTGRAM-TelegramBase-12.9.3-SideloadlyFix-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
