@@ -16,6 +16,21 @@ if platform.machine() == "x86_64":
     versions["bazel"] = "9.2.0:14c9bcb01303b38192e0e2895051c1bcf19bf89d7e416f5aeeeb48b6b624cfbf"
     versions_path.write_text(json.dumps(versions, indent=2))
 
+    # Upstream pins WASI SDK for Apple Silicon; this supported runner is Intel macOS.
+    # Keep URL, version, sandbox and SHA-256 verification; select the matching verified release.
+    module_path = source / "MODULE.bazel"
+    module_text = module_path.read_text()
+    replacements = [
+        ("wasi-sdk-33.0-arm64-macos.tar.gz", "wasi-sdk-33.0-x86_64-macos.tar.gz"),
+        ('sha256 = "85c997a2665ead91673b5bb88b7d0df3fc8900df3bfa244f720d478187bbdc78"',
+         'sha256 = "18f3f201ba9734e6a4455b0b6410690395a55e9ffa9f6f5066f66083a94b93b3"'),
+        ("wasi-sdk-33.0-arm64-macos", "wasi-sdk-33.0-x86_64-macos"),
+    ]
+    for old, new in replacements:
+        assert old in module_text, "WASI SDK upstream pin changed; review architecture patch"
+        module_text = module_text.replace(old, new, 1)
+    module_path.write_text(module_text)
+
 # Read existing user configuration without displaying it or accepting upstream sample IDs.
 secrets = (root / "ios/TGhost/App/Secrets.swift").read_text()
 api_id = re.search(r'apiId\s*(?::\s*\w+)?\s*=\s*(\d+)', secrets)
