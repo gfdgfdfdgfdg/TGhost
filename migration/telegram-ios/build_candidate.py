@@ -25,7 +25,7 @@ if not api_id or not api_hash:
 private_values = [api_hash[1], api_id[1]]
 config_path = source / "ghostgram-build.json"
 config = json.loads((source / "build-system/template_minimal_development_configuration.json").read_text())
-config.update(bundle_id="com.testlab.tghost.upstream", api_id=api_id[1], api_hash=api_hash[1],
+config.update(bundle_id="com.testlab.tghost", api_id=api_id[1], api_hash=api_hash[1],
               team_id="GHOSTGRAM0", is_internal_build="false", is_appstore_build="false",
               appstore_id="0", app_specific_url_scheme="ghostgram", premium_iap_product_id="",
               enable_siri=False, enable_icloud=False)
@@ -110,7 +110,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "ghostgram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=102", "--configuration=release_arm64"]
+           "--buildNumber=103", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -127,7 +127,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "GHOSTGRAM-TelegramBase-12.9.3-GhostFeatures-build102-ARM64.ipa"
+    target = out / "GHOSTGRAM-TelegramBase-12.9.3-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -145,7 +145,7 @@ try:
         app_prefix = "Payload/Telegram.app/"
         assert app_prefix + "Info.plist" in names, "Missing app Info.plist"
         info = plistlib.loads(z.read(app_prefix + "Info.plist"))
-        assert info["CFBundleIdentifier"] == "com.testlab.tghost.upstream"
+        assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "GHOSTGRAM"
         assert info.get("CFBundleShortVersionString")
         assert info.get("CFBundleVersion")
