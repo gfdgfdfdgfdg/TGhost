@@ -104,8 +104,12 @@ assert make.count(needle) == 1, "Upstream build wrapper changed; review patch"
 make = make.replace(needle, '    bazel_command_line.set_disable_provisioning_profiles()\n'
     '    bazel_command_line.common_build_args += ["--features=disable_legacy_signing", "--jobs=3"]\n' + needle)
 make_path.write_text(make)
+# Ghostgram pins already say Ghostgram; stock Telegram checkouts say Telegram.
 build_path = source / "Telegram/BUILD"
-build_path.write_text(build_path.read_text().replace("<string>Telegram</string>", "<string>GHOSTGRAM</string>"))
+build_text = build_path.read_text()
+build_text = build_text.replace("<string>Telegram</string>", "<string>GHOSTGRAM</string>")
+build_text = build_text.replace("<string>Ghostgram</string>", "<string>GHOSTGRAM</string>")
+build_path.write_text(build_text)
 icon = root / "ios/TGhost/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
 assert icon.is_file()
 for catalog in (source / "Telegram").rglob("*.appiconset"):
@@ -169,6 +173,12 @@ try:
         assert app_prefix + executable in names, "Missing app executable"
         assert app_prefix + "Assets.car" in names, "Missing asset catalog"
         assert any(name.startswith(app_prefix + "Frameworks/") for name in names), "Missing embedded frameworks"
+        ghost_entry_title = "Ghost Функции".encode("utf-8")
+        assert any(
+            ghost_entry_title in z.read(item)
+            for item in z.infolist()
+            if item.filename.startswith(app_prefix) and not item.is_dir()
+        ), "Missing embedded Ghostgram 'Ghost Функции' entry point"
         assert app_prefix + "ThirdPartyLicenses.txt" in names or any(
             name.endswith("ThirdPartyLicenses.txt") for name in names
         ), "Missing third-party licenses"
