@@ -96,14 +96,18 @@ settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"Ghost
 assert "return \"Ghost Функции\"" in settings_ui, "Ghost settings entry patch did not apply"
 settings_ui_path.write_text(settings_ui)
 
-# Xcode 26.6 Swift optimizer crash (CopyPropagation) on this one large preview closure.
-# Keep runtime/layout unchanged; leave every other function and module optimized.
-mini_chat_path = source / "Ghostgram/GGSettingsUI/Sources/Items/GGMiniChatPreviewItem.swift"
-mini_chat = mini_chat_path.read_text()
-mini_chat_anchor = "    func asyncLayout() -> (_ item: GGMiniChatPreviewItem,"
-assert mini_chat_anchor in mini_chat, "Ghostgram mini chat asyncLayout anchor changed"
-mini_chat = mini_chat.replace(mini_chat_anchor, "    @_optimize(none)\n" + mini_chat_anchor, 1)
-mini_chat_path.write_text(mini_chat)
+# Xcode 26.6 Swift optimizer crash (CopyPropagation) in generated nested closures.
+# Disable optimization only for GGSettingsUI; runtime unchanged and other modules stay optimized.
+gg_settings_ui_build_path = source / "Ghostgram/GGSettingsUI/BUILD"
+gg_settings_ui_build = gg_settings_ui_build_path.read_text()
+gg_settings_ui_anchor = '    copts = [\n        "-warnings-as-errors",\n'
+assert gg_settings_ui_anchor in gg_settings_ui_build, "GGSettingsUI copts anchor changed"
+gg_settings_ui_build = gg_settings_ui_build.replace(
+    gg_settings_ui_anchor,
+    gg_settings_ui_anchor + '        "-Onone",\n',
+    1,
+)
+gg_settings_ui_build_path.write_text(gg_settings_ui_build)
 
 # Use upstream code, only adapt unsigned packaging and branding.
 make_path = source / "build-system/Make/Make.py"
