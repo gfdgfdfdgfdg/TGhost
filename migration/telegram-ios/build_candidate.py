@@ -170,11 +170,27 @@ try:
             notices.append("\n--- " + str(path.relative_to(source)) + " ---\n" +
                            path.read_text(encoding="utf-8", errors="replace"))
     assert notices, "No upstream license notices found"
+
+    def payload_app_prefix(z):
+        app_directories = set()
+        for item in z.infolist():
+            parts = item.filename.split("/")
+            if len(parts) >= 3 and parts[0] == "Payload" and parts[1].endswith(".app"):
+                app_directories.add(parts[1])
+        if not app_directories:
+            app_directories = {
+                name.split("/")[1]
+                for name in z.namelist()
+                if name.startswith("Payload/") and name.endswith(".app/")
+            }
+        assert len(app_directories) == 1, "Expected one top-level Payload/*.app directory: " + repr(sorted(app_directories))
+        return "Payload/" + app_directories.pop() + "/"
+
     with zipfile.ZipFile(target, "a", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("Payload/Telegram.app/ThirdPartyLicenses.txt", "".join(notices))
+        z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))
     with zipfile.ZipFile(target) as z:
         names = set(z.namelist())
-        app_prefix = "Payload/Telegram.app/"
+        app_prefix = payload_app_prefix(z)
         assert app_prefix + "Info.plist" in names, "Missing app Info.plist"
         info = plistlib.loads(z.read(app_prefix + "Info.plist"))
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
