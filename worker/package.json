@@ -1,0 +1,13 @@
+{
+  "name": "eyegram-control-worker",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "check": "node --check src/worker.js"
+  },
+  "devDependencies": {
+    "wrangler": "4.50.0"
+  }
+}
+
+

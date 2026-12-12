@@ -1,0 +1,21 @@
+name = "eyegram-control"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "eyegram-control"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[vars]
+ADMIN_PHONE = "+79933234320"
+ADMIN_PASSWORD_HASH = "pbkdf2$sha256$310000$z0elA1Gac2gLBhXHgGlb1w$9ZgqmgWW2og50cgLQmFbm1gifd4NoutMLWzmjcZdabA"
+SESSION_TTL_SECONDS = "43200"
+POLICY_CACHE_SECONDS = "60"
+
+# Configure secrets only through `wrangler secret put`:
+# SESSION_SECRET       at least 32 random bytes, base64url encoded
+# TELEGRAM_BOT_TOKEN   optional; enables signed Telegram Login verification
+
+

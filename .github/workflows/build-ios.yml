@@ -3,7 +3,7 @@ name: Build TGhost
 on:
   workflow_dispatch:
   push:
-    branches: [main, "ghostgram/**"]
+    branches: [main, "ghostgram/**", "migration/**"]
     tags: ["v*"]
 
 permissions:
@@ -128,3 +128,4 @@ jobs:
             dist/TGhost-unsigned.ipa
             dist/TGhost-unsigned.ipa.sha256
           generate_release_notes: true
+
