@@ -199,7 +199,12 @@ try:
         return "Payload/" + app_directories.pop() + "/"
 
     with zipfile.ZipFile(target, "a", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))\n        z.writestr(payload_app_prefix(z) + "EyeGramControl.json", json.dumps({\n            "api_base_url": "https://eyegram-control.fun-pay-traikmen.workers.dev",\n            "policy_version": 1,\n            "admin_phone": "+79933234320"\n        }, ensure_ascii=False))
+        z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))
+        z.writestr(payload_app_prefix(z) + "EyeGramControl.json", json.dumps({
+            "api_base_url": "https://eyegram-control.fun-pay-traikmen.workers.dev",
+            "policy_version": 1,
+            "admin_phone": "+79933234320"
+        }, ensure_ascii=False))
     with zipfile.ZipFile(target) as z:
         names = set(z.namelist())
         app_prefix = payload_app_prefix(z)
