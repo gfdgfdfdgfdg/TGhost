@@ -13,7 +13,7 @@ permissions:
 jobs:
   source-and-toolchain:
     runs-on: macos-26-intel
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,10 +38,10 @@ jobs:
         id: bazel-cache
         uses: actions/cache/restore@v4
         with:
-          path: ~/ghostgram-upstream-cache
-          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}-${{ github.run_id }}
+          path: ~/eyegram-upstream-cache
+          key: bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}-${{ github.run_id }}
           restore-keys: |
-            bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-
+            bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Metal Toolchain
         run: |
           xcode-select -p
@@ -55,8 +55,8 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: ~/ghostgram-upstream-cache
-          key: bazel-ghostgram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
+          path: ~/eyegram-upstream-cache
+          key: bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
       - uses: actions/upload-artifact@v4
         with:
           name: GHOSTGRAM-upstream-candidate
