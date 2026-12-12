@@ -154,7 +154,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=104", "--configuration=release_arm64"]
+           "--buildNumber=105", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -171,7 +171,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build104-ARM64.ipa"
+    target = out / "EyeGram-13.0-build105-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -199,7 +199,7 @@ try:
         return "Payload/" + app_directories.pop() + "/"
 
     with zipfile.ZipFile(target, "a", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))
+        z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))\n        z.writestr(payload_app_prefix(z) + "EyeGramControl.json", json.dumps({\n            "api_base_url": "https://eyegram-control.fun-pay-traikmen.workers.dev",\n            "policy_version": 1,\n            "admin_phone": "+79933234320"\n        }, ensure_ascii=False))
     with zipfile.ZipFile(target) as z:
         names = set(z.namelist())
         app_prefix = payload_app_prefix(z)

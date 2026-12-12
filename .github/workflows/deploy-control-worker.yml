@@ -2,11 +2,6 @@ name: Deploy EyeGram Control Worker
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["ghostgram/**", "migration/**"]
-    paths:
-      - "worker/**"
-      - ".github/workflows/deploy-control-worker.yml"
 
 permissions:
   contents: read
