@@ -1,4 +1,4 @@
-"""Build the pinned official client as an isolated, unsigned GHOSTGRAM candidate."""
+"""Build the pinned EyeGram client as an isolated unsigned candidate."""
 import json, os, pathlib, re, subprocess, sys
 root = pathlib.Path(__file__).resolve().parents[2]
 source = root / "upstream/Telegram-iOS"
@@ -41,8 +41,8 @@ private_values = [api_hash[1], api_id[1]]
 config_path = source / "ghostgram-build.json"
 config = json.loads((source / "build-system/template_minimal_development_configuration.json").read_text())
 config.update(bundle_id="com.testlab.tghost", api_id=api_id[1], api_hash=api_hash[1],
-              team_id="GHOSTGRAM0", is_internal_build="false", is_appstore_build="false",
-              appstore_id="0", app_specific_url_scheme="ghostgram", premium_iap_product_id="",
+              team_id="EYEGRAM0", is_internal_build="false", is_appstore_build="false",
+              appstore_id="0", app_specific_url_scheme="eyegram", premium_iap_product_id="",
               enable_siri=False, enable_icloud=False)
 config_path.write_text(json.dumps(config))
 os.chmod(config_path, 0o600)
@@ -72,7 +72,7 @@ fallback_helper = '''private func ghostgramSharedContainerURL(appGroupName: Stri
     guard let applicationSupportUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
         return nil
     }
-    let fallbackUrl = applicationSupportUrl.appendingPathComponent("GhostgramShared", isDirectory: true)
+    let fallbackUrl = applicationSupportUrl.appendingPathComponent("EyegramShared", isDirectory: true)
     do {
         try FileManager.default.createDirectory(at: fallbackUrl, withIntermediateDirectories: true)
         return fallbackUrl
@@ -92,9 +92,21 @@ app_delegate_path.write_text(app_delegate)
 settings_ui_path = source / "Ghostgram/GGSettingsUI/Sources/GGSettingsUI.swift"
 settings_ui = settings_ui_path.read_text()
 settings_ui = settings_ui.replace("placement: .ownSectionAfterMyProfile,", "placement: .aboveMyProfile,", 1)
-settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"Ghost Функции\"", 1)
-assert "return \"Ghost Функции\"" in settings_ui, "Ghost settings entry patch did not apply"
+settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"EyeGram функции\"", 1)
+assert "return \"EyeGram функции\"" in settings_ui, "Ghost settings entry patch did not apply"
 settings_ui_path.write_text(settings_ui)
+
+# EyeGram public links: keep only the official channel and developer contact.
+menu_screen_path = source / "Ghostgram/GGSettingsUI/Sources/Screens/GGMenuScreen.swift"
+menu_screen = menu_screen_path.read_text()
+links_pattern = re.compile(r'let ggMenuLinks: \[\(id: String, url: String, username: String, icon: GGMenuIcon\)\] = \[.*?\n\]', re.S)
+eyegram_links = '''let ggMenuLinks: [(id: String, url: String, username: String, icon: GGMenuIcon)] = [
+    (id: "channel", url: "https://t.me/euegram", username: "@euegram", icon: .bundle("Chat/Context Menu/Channels")),
+    (id: "developer", url: "https://t.me/athihuedox", username: "@athihuedox", icon: .bundle("Settings/Menu Icons/Profile"))
+]'''
+menu_screen, links_count = links_pattern.subn(eyegram_links, menu_screen, count=1)
+assert links_count == 1, "EyeGram links patch did not apply"
+menu_screen_path.write_text(menu_screen)
 
 # Xcode 26.6 Swift optimizer crash (CopyPropagation) in generated nested closures.
 # Disable optimization only for GGSettingsUI; runtime unchanged and other modules stay optimized.
@@ -120,8 +132,8 @@ make_path.write_text(make)
 # Ghostgram pins already say Ghostgram; stock Telegram checkouts say Telegram.
 build_path = source / "Telegram/BUILD"
 build_text = build_path.read_text()
-build_text = build_text.replace("<string>Telegram</string>", "<string>GHOSTGRAM</string>")
-build_text = build_text.replace("<string>Ghostgram</string>", "<string>GHOSTGRAM</string>")
+build_text = build_text.replace("<string>Telegram</string>", "<string>EYEGRAM</string>")
+build_text = build_text.replace("<string>Ghostgram</string>", "<string>EYEGRAM</string>")
 build_path.write_text(build_text)
 icon = root / "ios/TGhost/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
 assert icon.is_file()
@@ -140,9 +152,9 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
         subprocess.run(["sips", "-z", pixels, pixels, str(icon), "--out", str(catalog / name)],
                        check=True, stdout=subprocess.DEVNULL, env=env)
 command = ["python3", "build-system/Make/Make.py",
-           "--cacheDir=" + str(pathlib.Path.home() / "ghostgram-upstream-cache"),
+           "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=103", "--configuration=release_arm64"]
+           "--buildNumber=104", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -159,7 +171,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "GHOSTGRAM-TelegramBase-12.9.3-ARM64.ipa"
+    target = out / "EyeGram-13.0-build104-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -194,7 +206,7 @@ try:
         assert app_prefix + "Info.plist" in names, "Missing app Info.plist"
         info = plistlib.loads(z.read(app_prefix + "Info.plist"))
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
-        assert info["CFBundleDisplayName"] == "GHOSTGRAM"
+        assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
         assert info.get("CFBundleVersion")
         assert info.get("MinimumOSVersion")
@@ -202,12 +214,12 @@ try:
         assert app_prefix + executable in names, "Missing app executable"
         assert app_prefix + "Assets.car" in names, "Missing asset catalog"
         assert any(name.startswith(app_prefix + "Frameworks/") for name in names), "Missing embedded frameworks"
-        ghost_entry_title = "Ghost Функции".encode("utf-8")
+        ghost_entry_title = "EyeGram функции".encode("utf-8")
         assert any(
             ghost_entry_title in z.read(item)
             for item in z.infolist()
             if item.filename.startswith(app_prefix) and not item.is_dir()
-        ), "Missing embedded Ghostgram 'Ghost Функции' entry point"
+        ), "Missing embedded EyeGram settings entry point"
         assert app_prefix + "ThirdPartyLicenses.txt" in names or any(
             name.endswith("ThirdPartyLicenses.txt") for name in names
         ), "Missing third-party licenses"
