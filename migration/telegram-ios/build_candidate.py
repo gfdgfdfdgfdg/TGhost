@@ -96,6 +96,27 @@ settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"EyeGr
 assert "return \"EyeGram функции\"" in settings_ui, "Ghost settings entry patch did not apply"
 settings_ui_path.write_text(settings_ui)
 
+# Replace remaining user-facing legacy brand strings without renaming internal
+# Ghostgram modules, Swift types, imports or filesystem paths.
+for branding_path in (source / "Ghostgram").rglob("*"):
+    if not branding_path.is_file() or branding_path.suffix.lower() not in {".strings", ".stringsdict", ".plist", ".swift"}:
+        continue
+    branding_text = branding_path.read_text(encoding="utf-8", errors="replace")
+    original_branding_text = branding_text
+    if branding_path.suffix.lower() == ".swift":
+        for old, new in [
+            ('"GhostGram"', '"EyeGram"'),
+            ('"Ghostgram"', '"EyeGram"'),
+            ('"GHOSTGRAM"', '"EYEGRAM"'),
+        ]:
+            branding_text = branding_text.replace(old, new)
+    else:
+        branding_text = branding_text.replace("GhostGram", "EyeGram")
+        branding_text = branding_text.replace("Ghostgram", "EyeGram")
+        branding_text = branding_text.replace("GHOSTGRAM", "EYEGRAM")
+    if branding_text != original_branding_text:
+        branding_path.write_text(branding_text, encoding="utf-8")
+
 # EyeGram public links: keep only the official channel and developer contact.
 menu_screen_path = source / "Ghostgram/GGSettingsUI/Sources/Screens/GGMenuScreen.swift"
 menu_screen = menu_screen_path.read_text()
@@ -154,7 +175,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=105", "--configuration=release_arm64"]
+           "--buildNumber=106", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -171,7 +192,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build105-ARM64.ipa"
+    target = out / "EyeGram-13.0-build106-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
