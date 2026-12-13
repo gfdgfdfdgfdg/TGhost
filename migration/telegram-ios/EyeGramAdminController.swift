@@ -20,8 +20,10 @@ final class EyeGramAdminAPI {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-110", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-114", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
         URLSession.shared.dataTask(with: request) { data, response, error in
             var result: Result<[String: Any], Error>
@@ -38,21 +40,33 @@ final class EyeGramAdminAPI {
     }
 }
 
-func eyeGramHeartbeat(phone: String) {
-    let key = "EyeGram.InstallationId"
-    let installationId = UserDefaults.standard.string(forKey: key) ?? UUID().uuidString
-    UserDefaults.standard.set(installationId, forKey: key)
-    EyeGramAdminAPI.shared.request("api/v1/heartbeat", method: "POST", body: [
-        "phone": phone.hasPrefix("+") ? phone : "+" + phone,
-        "installation_id": installationId,
-        "platform": "ios",
-        "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name: String) {
+    let defaults = UserDefaults.standard
+    let key = "EyeGram.Installation." + telegramId
+    let installation = defaults.string(forKey: key) ?? UUID().uuidString
+    defaults.set(installation, forKey: key)
+    let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+    defaults.set(token, forKey: key + ".token")
+    let payload: [String: Any] = [
+        "phone": "+" + phone, "telegram_id": telegramId, "display_name": name,
+        "username": username ?? "", "installation_id": installation, "installation_token": token,
+        "platform": "ios", "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
         "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
-    ]) { _ in }
+    ]
+    EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: payload) { result in
+        if case let .failure(error) = result, (error as NSError).code == 404 {
+            var legacy = payload
+            legacy.removeValue(forKey: "installation_token")
+            EyeGramAdminAPI.shared.request("api/v1/heartbeat", method: "POST", body: legacy) { _ in }
+        }
+    }
 }
 
 final class EyeGramAdminViewController: UITableViewController, UISearchResultsUpdating {
     private var users: [[String: Any]] = []
+    private var generation = 0
+    private var rights = Set<String>()
+    private var sorted = false
     private var loginRequested = false
     private let search = UISearchController(searchResultsController: nil)
 
@@ -61,13 +75,20 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGroupedBackground
+        overrideUserInterfaceStyle = .dark
+        view.tintColor = .systemPurple
+        navigationController?.navigationBar.tintColor = .systemPurple
+        view.backgroundColor = .black
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closePanel))
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Телефон, username или Telegram ID"
+        search.searchBar.placeholder = "Имя, телефон, username или Telegram ID"
         navigationItem.searchController = search
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh))
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh)),
+            UIBarButtonItem(image: UIImage(systemName: "arrow.up.arrow.down"), style: .plain, target: self, action: #selector(sortList))
+        ]
         refreshControl = UIRefreshControl()
         refreshControl?.addTarget(self, action: #selector(refresh), for: .valueChanged)
     }
@@ -97,6 +118,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     }
 
     @objc private func closePanel() { dismiss(animated: true) }
+    @objc private func sortList() { sorted.toggle(); loadUsers() }
     @objc private func refresh() { loadUsers() }
     func updateSearchResults(for searchController: UISearchController) {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(searchNow), object: nil)
@@ -105,11 +127,21 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     @objc private func searchNow() { loadUsers() }
 
     private func loadUsers() {
-        let query = (search.searchBar.text ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        generation += 1
+        let current = generation
+        navigationItem.prompt = "Загрузка…"
+        let query = (search.searchBar.text ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         EyeGramAdminAPI.shared.request("api/admin/users?q=\(query)") { [weak self] result in
-            self?.refreshControl?.endRefreshing()
+            guard let controller = self, current == controller.generation else { return }
+            controller.navigationItem.prompt = nil
+            controller.refreshControl?.endRefreshing()
             switch result {
-            case let .success(json): self?.users = json["users"] as? [[String: Any]] ?? []; self?.tableView.reloadData()
+            case let .success(json):
+                guard let rows = json["users"] as? [[String: Any]] else { controller.showError("Некорректный ответ"); return }
+                controller.rights = Set(json["supported_features"] as? [String] ?? ["app.access", "ghost.deleted_messages", "appearance.premium"])
+                controller.users = controller.sorted ? rows.sorted { ($0["last_seen_at"] as? String ?? "") > ($1["last_seen_at"] as? String ?? "") } : rows
+                controller.navigationItem.prompt = rows.isEmpty ? "Никого не найдено" : (controller.sorted ? "По активности" : nil)
+                controller.tableView.reloadData()
             case let .failure(error):
                 if (error as NSError).code == 401 { self?.login() } else { self?.showError(error.localizedDescription) }
             }
@@ -134,7 +166,10 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         cell.textLabel?.text = (u["display_name"] as? String) ?? (u["username"] as? String).map { "@\($0)" } ?? (u["phone"] as? String) ?? "Пользователь"
         let location = [u["country"] as? String, u["city"] as? String].compactMap { $0 }.joined(separator: ", ")
         cell.detailTextLabel?.text = "\(u["last_ip"] as? String ?? "IP ещё не получен") • \(location.isEmpty ? "геолокация неизвестна" : location) • \(u["status"] as? String ?? "active")"
-        cell.detailTextLabel?.numberOfLines = 2
+        let meta = [u["username"] as? String, u["telegram_id"] as? String ?? u["reported_telegram_id"] as? String, u["role"] as? String, u["last_seen_at"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+        cell.detailTextLabel?.text = meta.joined(separator: " · ") + "\n" + (cell.detailTextLabel?.text ?? "")
+        cell.detailTextLabel?.numberOfLines = 0
+        cell.backgroundColor = UIColor(white: 0.09, alpha: 1)
         cell.accessoryType = .disclosureIndicator
         let admin = u["role"] as? String == "admin"
         cell.imageView?.image = UIImage(systemName: admin ? "checkmark.shield.fill" : "person.crop.circle")
@@ -145,6 +180,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let detail = EyeGramUserAdminController(user: users[indexPath.row])
+        detail.rights = rights
         detail.onChanged = { [weak self] in self?.loadUsers() }
         navigationController?.pushViewController(detail, animated: true)
     }
@@ -152,13 +188,15 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
 final class EyeGramUserAdminController: UITableViewController {
     private var user: [String: Any]
+    var rights = Set<String>()
+    private var pending = false
     var onChanged: (() -> Void)?
     init(user: [String: Any]) { self.user = user; super.init(style: .insetGrouped); title = (user["display_name"] as? String) ?? "Пользователь" }
     required init?(coder: NSCoder) { fatalError() }
     private var userId: Int { user["id"] as? Int ?? 0 }
 
     override func numberOfSections(in tableView: UITableView) -> Int { 4 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 6 : (section == 3 ? eyeGramFeatures.count : 1) }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 10 : (section == 3 ? eyeGramFeatures.count : 1) }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         ["Профиль и сеть", "Состояние аккаунта", "Роль и права", "Доступные функции"][section]
     }
@@ -166,7 +204,11 @@ final class EyeGramUserAdminController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
             let fields = [
-                ("Телефон", user["phone"] as? String ?? "—"),
+                ("Username", user["username"] as? String ?? "Нет данных"),
+                ("Телефон", user["phone"] as? String ?? user["reported_phone"] as? String ?? "—"),
+                ("Данные клиента", user["reported_telegram_id"] as? String ?? "—"),
+                ("Первый вход", user["created_at"] as? String ?? "—"),
+                ("Оператор", user["network_name"] as? String ?? "—"),
                 ("Telegram ID", user["telegram_id"] as? String ?? "—"),
                 ("IP-адрес", user["last_ip"] as? String ?? "—"),
                 ("Страна / город", [user["country"], user["city"]].compactMap { $0 as? String }.joined(separator: ", ")),
@@ -186,8 +228,14 @@ final class EyeGramUserAdminController: UITableViewController {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         let feature = eyeGramFeatures[indexPath.row]
         cell.textLabel?.text = feature.1
+        guard rights.contains(feature.0), let enabled = (user["features"] as? [String: Any])?[feature.0] as? Bool else {
+            cell.textLabel?.textColor = .secondaryLabel
+            cell.textLabel?.text = feature.1 + " · недоступно"
+            return cell
+        }
         let toggle = UISwitch()
-        toggle.isOn = (user["features"] as? [String: Any])?[feature.0] as? Bool ?? true
+        toggle.onTintColor = .systemPurple
+        toggle.isOn = enabled
         toggle.accessibilityIdentifier = feature.0
         toggle.addTarget(self, action: #selector(featureChanged(_:)), for: .valueChanged)
         cell.accessoryView = toggle; return cell
@@ -210,7 +258,7 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func chooseRole() {
-        let sheet = UIAlertController(title: "Роль пользователя", message: "Только владелец назначает администраторов", preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Роль пользователя", message: "Только владелец назначает администраторов", preferredStyle: .alert)
         [("user", "Пользователь"), ("moderator", "Модератор"), ("admin", "Администратор")].forEach { value, title in
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 if value == "user" { self?.update("role", value: value, body: ["role": value]) } else { self?.rolePassword(value) }
@@ -231,21 +279,45 @@ final class EyeGramUserAdminController: UITableViewController {
 
     @objc private func featureChanged(_ sender: UISwitch) {
         guard let key = sender.accessibilityIdentifier else { return }
-        EyeGramAdminAPI.shared.request("api/admin/users/\(userId)/features", method: "PATCH", body: ["features": [key: sender.isOn]]) { [weak self, weak sender] result in
-            switch result {
-            case let .success(json):
-                if let policy = json["policy"] as? [String: Any], let features = policy["features"] as? [String: Any] { self?.user["features"] = features }
-                self?.onChanged?()
-            case let .failure(error): sender?.setOn(!(sender?.isOn ?? false), animated: true); self?.showError(error.localizedDescription)
-            }
-        }
+        let desired = sender.isOn
+        sender.setOn(!desired, animated: true)
+        let alert = UIAlertController(title: desired ? "Разрешить функцию?" : "Ограничить доступ?", message: eyeGramFeatures.first(where: { $0.0 == key })?.1, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Применить", style: desired ? .default : .destructive) { [weak self] _ in
+            self?.save("features", field: key, expected: NSNumber(value: desired), body: ["features": [key: desired]])
+        })
+        present(alert, animated: true)
     }
 
     private func update(_ key: String, value: String, body: [String: Any]) {
-        EyeGramAdminAPI.shared.request("api/admin/users/\(userId)/\(key)", method: "PATCH", body: body) { [weak self] result in
-            switch result {
-            case .success: self?.user[key] = value; self?.tableView.reloadData(); self?.onChanged?()
-            case let .failure(error): self?.showError(error.localizedDescription)
+        save(key, field: key, expected: value as NSString, body: body)
+    }
+
+    private func save(_ route: String, field: String, expected: NSObject, body: [String: Any]) {
+        guard !pending, userId > 0 else { return }
+        pending = true
+        navigationItem.prompt = "Проверяем изменения…"
+        tableView.isUserInteractionEnabled = false
+        let path = "api/admin/users/\(userId)"
+        EyeGramAdminAPI.shared.request(path + "/" + route, method: "PATCH", body: body) { [weak self] result in
+            guard let controller = self else { return }
+            controller.onChanged?()
+            EyeGramAdminAPI.shared.request(path) { [weak self] read in
+                guard let screen = self else { return }
+                screen.pending = false
+                screen.tableView.isUserInteractionEnabled = true
+                screen.navigationItem.prompt = "Сохранение не подтверждено"
+                if case let .success(json) = read, let fresh = json["user"] as? [String: Any], fresh["id"] as? Int == screen.userId {
+                    screen.user = fresh
+                    screen.tableView.reloadData()
+                    let fields = route == "features" ? fresh["features"] as? [String: Any] : fresh
+                    if case .success = result, let actual = fields?[field] as? NSObject, expected.isEqual(actual) {
+                        screen.navigationItem.prompt = "Сохранено и проверено"
+                        return
+                    }
+                }
+                if case let .failure(error) = result { screen.showError(error.localizedDescription) }
+                else { screen.showError("Не удалось подтвердить состояние. Обновите список.") }
             }
         }
     }
