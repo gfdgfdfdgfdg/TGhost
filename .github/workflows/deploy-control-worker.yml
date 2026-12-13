@@ -2,12 +2,17 @@ name: Deploy EyeGram Control Worker
 
 on:
   workflow_dispatch:
+  push:
+    branches: [eyegram/ipa-admin-a97ef1]
+    paths: ['.github/workflows/deploy-control-worker.yml']
 
 permissions:
   contents: read
 
 jobs:
   deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release tested EyeGram v2 registration for build 114'
+    concurrency: eyegram-production
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -25,13 +30,17 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
+
+      - name: Test before release
+        working-directory: worker
+        run: node --test tests/*.test.mjs
 
       - name: Install Wrangler
         working-directory: worker
         run: npm install --no-package-lock --ignore-scripts
 
-      - name: Resolve or create D1 database
+      - name: Resolve existing D1 database
         working-directory: worker
         shell: bash
         run: |
@@ -39,10 +48,6 @@ jobs:
           API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database"
           LIST="$(curl --fail-with-body -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API?name=eyegram-control")"
           DB_ID="$(jq -r '.result[]? | select(.name == "eyegram-control") | .uuid' <<<"$LIST" | head -1)"
-          if [ -z "$DB_ID" ]; then
-            CREATED="$(curl --fail-with-body -sS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"name":"eyegram-control"}' "$API")"
-            DB_ID="$(jq -r '.result.uuid' <<<"$CREATED")"
-          fi
           test -n "$DB_ID" && test "$DB_ID" != null
           sed -i "s/REPLACE_WITH_D1_DATABASE_ID/$DB_ID/" wrangler.toml
           echo "D1 database resolved" >> "$GITHUB_STEP_SUMMARY"
@@ -53,15 +58,20 @@ jobs:
 
       - name: Deploy Worker
         working-directory: worker
-        run: npx wrangler deploy
+        run: npx wrangler deploy --keep-vars
 
       - name: Verify deployment
         working-directory: worker
         shell: bash
         run: |
           set -euo pipefail
-          URL="$(npx wrangler deployments status --json 2>/dev/null | jq -r '.url // empty' || true)"
-          if [ -z "$URL" ]; then URL="https://eyegram-control.workers.dev"; fi
-          echo "Worker deployed. Check: $URL/health" >> "$GITHUB_STEP_SUMMARY"
-
-
+          BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
+          for i in {1..12}; do
+            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2'; then break; fi
+            sleep 5
+          done
+          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2'
+          code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-114' -d '{}' "$BASE/api/v2/installations")
+          test "$code" = 400
+          jq -e '.error == "invalid_installation"' "$RUNNER_TEMP/check.json"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/admin/users")" = 401
