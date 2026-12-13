@@ -113,6 +113,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     private var rights = Set<String>()
     private var sorted = false
     private var authenticated = false
+    private var isOwner = false
     private var pageOffset = 0
     private var loginRequested = false
     private let search = UISearchController(searchResultsController: nil)
@@ -144,14 +145,25 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard EyeGramAccess.shared.isCurrent(accountId) else { sessionEnded(); return }
         if !loginRequested { loginRequested = true; checkSession() }
+    }
+
+    private func didAuthenticate(_ reply: [String: Any]) {
+        guard EyeGramAccess.shared.isCurrent(accountId) else { sessionEnded(); return }
+        authenticated = true
+        isOwner = reply["is_owner"] as? Bool == true
+        if !isOwner {
+            navigationItem.rightBarButtonItems = navigationItem.rightBarButtonItems?.filter { $0.action != #selector(linkProfile) }
+        }
+        loadUsers()
     }
 
     private func checkSession() {
         EyeGramAdminAPI.shared.request("api/admin/me") { [weak self] result in
             guard let self = self else { return }
             switch result {
-            case .success: self.authenticated = true; self.loadUsers()
+            case let .success(reply): self.didAuthenticate(reply)
             case let .failure(error):
                 self.refreshControl?.endRefreshing()
                 if (error as NSError).code == 401 { self.login() }
@@ -180,7 +192,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
             }
             EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: body) { result in
                 switch result {
-                case .success: panel.authenticated = true; panel.loadUsers()
+                case let .success(reply): panel.didAuthenticate(reply)
                 case let .failure(error):
                     if (error as NSError).code == 401 { panel.login("Проверьте пароль и права этого устройства.") }
                     else { panel.showError(error.localizedDescription) }
@@ -210,6 +222,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     @objc private func closePanel() { dismiss(animated: true) }
     @objc private func linkProfile() {
+        guard authenticated, isOwner, EyeGramAccess.shared.isCurrent(accountId) else { return }
         let alert = UIAlertController(title: "Привязать мой профиль?", message: "Ваша карточка администратора получит имя, username, ID, телефон, IP, геоданные и время обращения.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
         alert.addAction(UIAlertAction(title: "Привязать", style: .default) { [weak self] _ in
@@ -224,26 +237,31 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     @objc private func sortList() { sorted.toggle(); loadUsers() }
     @objc private func refresh() { if authenticated { loadUsers() } else { checkSession() } }
     func updateSearchResults(for searchController: UISearchController) {
+        generation += 1
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(searchNow), object: nil)
         perform(#selector(searchNow), with: nil, afterDelay: 0.25)
     }
     @objc private func searchNow() { pageOffset = 0; loadUsers() }
 
     private func loadUsers() {
-        guard authenticated else { return }
+        guard authenticated, EyeGramAccess.shared.isCurrent(accountId) else { return }
+        tableView.tableFooterView?.isUserInteractionEnabled = false
         generation += 1
         let current = generation
         navigationItem.prompt = "Загрузка…"
         let query = (search.searchBar.text ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        users.removeAll()
+        tableView.reloadData()
         EyeGramAdminAPI.shared.request("api/admin/users?q=\(query)&offset=\(pageOffset)") { [weak self] result in
             guard let controller = self, current == controller.generation else { return }
             controller.navigationItem.prompt = nil
             controller.refreshControl?.endRefreshing()
+            controller.tableView.tableFooterView?.isUserInteractionEnabled = true
             switch result {
             case let .success(json):
                 guard let rows = json["users"] as? [[String: Any]] else { controller.showError("Некорректный ответ"); return }
                 controller.setPages(hasNext: json["truncated"] as? Bool == true)
-                controller.rights = Set(json["supported_features"] as? [String] ?? ["app.access", "ghost.deleted_messages", "appearance.premium"])
+                controller.rights = Set(json["supported_features"] as? [String] ?? [])
                 controller.users = controller.sorted ? rows.sorted { ($0["last_seen_at"] as? String ?? "") > ($1["last_seen_at"] as? String ?? "") } : rows
                 controller.navigationItem.prompt = rows.isEmpty ? "Никого не найдено" : (controller.sorted ? "По активности" : nil)
                 controller.tableView.reloadData()

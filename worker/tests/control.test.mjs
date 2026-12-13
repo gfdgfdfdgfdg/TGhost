@@ -361,3 +361,30 @@ test('web panel script parses and renders untrusted fields as text',async()=>{
   assert.doesNotMatch(html,/innerHTML|�/);
   assert.match(html,/data.supported_features/);
 });
+
+test('web panel reads real flags, patches one value and reconciles against detail',async()=>{
+  const env=setup(),token=await owner(env),d=await enroll(env);
+  const html=await (await worker.fetch(new Request('https://control.test/admin'),env)).text();
+  const node=()=>({children:[],append(el){this.children.push(el)},replaceChildren(){this.children=[]},reset(){}});
+  const elements=new Map(),document={body:{},createElement:node,querySelector(key){
+    if(!elements.has(key))elements.set(key,node());
+    return elements.get(key);
+  }};
+  const calls=[];
+  const fetch=async(path,opts)=>{
+    calls.push([path,opts.method]);
+    return worker.fetch(new Request('https://control.test'+path,{...opts,headers:{...opts.headers,Authorization:'Bearer '+token}}),env);
+  };
+  const script=html.split('<script>')[1].split('</script>')[0];
+  await new Function('document','fetch','confirm',script.replace('run(async()=>{login.hidden=false','return run(async()=>{login.hidden=false'))(document,fetch,()=>true);
+  const card=()=>elements.get('main').children.find(x=>x.children[0]?.textContent.includes('Alice'));
+  const access=()=>card().children.at(-1).children[0];
+  assert.equal(access().textContent,'Приложение · вкл');
+  await access().onclick();
+  assert.equal(access().textContent,'Приложение · выкл');
+  assert.equal(calls.filter(x=>x[1]==='PATCH').length,1);
+  assert.ok(calls.some(([path])=>path==='/api/admin/users/'+d.user.id));
+  assert.match(elements.get('output').textContent,/Подтверждено/);
+  const ping=await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{}});
+  assert.equal(ping.json.policy.blocked,true);
+});
