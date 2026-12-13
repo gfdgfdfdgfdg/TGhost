@@ -1,0 +1,23 @@
+name: EyeGram sync checks
+on:
+  push:
+    branches: [eyegram/ipa-admin-a97ef1]
+    paths: ['worker/**', '.github/workflows/eyegram-sync-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check public production protocol
+        run: |
+          curl -fsS --max-time 15 https://eyegram-control.fun-pay-traikmen.workers.dev/health | jq '{ok,service,policy_protocol}'
+      - run: node --test worker/tests/*.test.mjs
+      - run: python3 -m py_compile migration/telegram-ios/build_candidate.py
