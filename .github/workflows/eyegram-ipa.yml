@@ -1,0 +1,68 @@
+name: GHOSTGRAM native feature build
+on:
+  push:
+    branches: [eyegram/ipa-admin-a97ef1]
+    paths: ["migration/telegram-ios/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-and-toolchain:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Ghostgram source
+        uses: actions/checkout@v4
+        with:
+          repository: ichmagmaus111/ghostgram
+          ref: 0622057a4f745a4a0e4ae81e13adeedc7651cead
+          path: upstream/Telegram-iOS
+          persist-credentials: false
+          submodules: false
+      - name: Check source modules and exact Xcode before native dependency downloads
+        run: python3 migration/telegram-ios/preflight.py
+      - name: Fetch pinned native dependencies
+        working-directory: upstream/Telegram-iOS
+        run: |
+          git submodule set-url submodules/rlottie/rlottie https://github.com/TelegramMessenger/rlottie.git
+          git submodule set-url submodules/TgVoipWebrtc/tgcalls https://github.com/TelegramMessenger/tgcalls.git
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Restore Bazel cache
+        id: bazel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/eyegram-upstream-cache
+          key: bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Metal Toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -checkFirstLaunchStatus
+          xcrun -find metal
+          xcrun metal -v
+      - name: Build unsigned GHOSTGRAM feature candidate
+        run: python3 migration/telegram-ios/build_candidate.py
+      - name: Save Bazel cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/eyegram-upstream-cache
+          key: bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GHOSTGRAM-upstream-candidate
+          path: migration/telegram-ios/artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: telegram-upstream-preflight
+          path: migration/telegram-ios/report.json
+          if-no-files-found: error
+          retention-days: 30
