@@ -121,13 +121,19 @@ async function getPolicy(request, env) {
 
 async function listUsers(url, env) {
   await ensureRuntimeSchema(env);
-  const query = (url.searchParams.get('q') || '').trim();
+  const raw = (url.searchParams.get('q') || '').trim().slice(0,128);
+  const receipt = /^[№#]\s*(\d+)$/.exec(raw)?.[1] || '';
+  const query = /^[+\d ()-]+$/.test(raw) ? raw.replace(/[ ()+-]/g,'') : raw.replace(/^@/,'');
   const like = `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
   const rows = await env.DB.prepare(`SELECT u.*, COUNT(o.feature_key) override_count FROM users u
     LEFT JOIN user_feature_overrides o ON o.user_id=u.id
-    WHERE (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
-    GROUP BY u.id ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, u.last_seen_at DESC, u.id DESC LIMIT 200`)
-    .bind(query, like, like, like, like, like, like).all();
+    WHERE (?<>'' AND CAST(u.id AS TEXT)=?) OR (?='' AND (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
+    )
+    GROUP BY u.id ORDER BY CASE WHEN CAST(u.id AS TEXT)=? THEN 0 ELSE 1 END,
+      u.last_seen_at DESC, u.id DESC LIMIT 201`)
+    .bind(receipt,receipt,receipt,query,like,like,like,like,like,like,query).all();
+  const truncated = rows.results.length > 200;
+  if (truncated) rows.results.pop();
   const users = [];
   if (rows.results.length) {
     const ids = rows.results.map(u=>u.id);
@@ -140,10 +146,12 @@ async function listUsers(url, env) {
     }
     for (const row of rows.results) {
       const policy = computePolicy(row,catalog.map(c=>({...c,...byUser.get(row.id+':'+c.feature_key)})));
-      users.push({...policy.user,features:policy.features});
+      const item = {...policy.user, features:policy.features};
+      if (!item.display_name && !item.username && !item.phone) item.display_name = 'EyeGram №' + item.id;
+      users.push(item);
     }
   }
-  return json({ users, limit: 200, truncated: users.length === 200, supported_features: [...supportedFeatures] });
+  return json({ users, limit: 200, truncated, supported_features: [...supportedFeatures] });
 }
 
 function mutationError(actor, target, env, permission) {

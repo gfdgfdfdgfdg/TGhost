@@ -120,3 +120,31 @@ test('114 registration, refreshed handle, secure admin linking and server metada
   assert.equal(rows[0].id,friend.user.id);
   assert.equal(rows[0].features['app.access'],true);
 });
+
+test('114 iOS uppercase keys, cookie login and device discovery end to end',async()=>{
+  const env=setup();
+  const admin=await owner(env);
+  const headers={'X-EyeGram-Client':'eyegram-ios-114'};
+  const body={installation_id:randomUUID().toUpperCase(), installation_token:(randomUUID()+randomUUID()).replaceAll('-','').toUpperCase(),
+    phone:'+15555551234',telegram_id:'123450987',display_name:'Новый друг',username:'my_friend',platform:'ios',app_version:'13.0',build:'114'};
+  const register=()=>call(env,'/api/v2/installations',{method:'POST',body,headers});
+  const first=await register();
+  assert.equal(first.status,200);
+  const id=first.json.policy.user.id;
+  assert.equal((await register()).json.policy.user.id,id);
+  const list=async q=> {
+    const result=await call(env,'/api/admin/users?q='+encodeURIComponent(q),{headers:{...headers,Cookie:'eyegram_admin='+admin}});
+    assert.equal(result.status,200);
+    return result.json.users;
+  };
+  for(const q of ['','@my_friend','+1 (555) 555-1234','123450987','Новый','№'+id,String(id)])
+    assert.equal((await list(q)).filter(u=>u.id===id).length,1);
+  assert.equal((await list('№'+id)).length,1);
+  assert.equal((await list('№'+id))[0].app_build,'114');
+  assert.equal((await list('myXfriend')).length,0);
+});
+test('profile without public name is visible and identifiable by receipt',async()=>{
+  const env=setup(),token=await owner(env),d=await enroll(env,{username:'',display_name:''});
+  const r=await call(env,'/api/admin/users?q='+encodeURIComponent('№'+d.user.id),{token});
+  assert.equal(r.json.users[0].display_name,'EyeGram №'+d.user.id);
+});
