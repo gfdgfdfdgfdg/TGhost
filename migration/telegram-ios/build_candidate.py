@@ -117,33 +117,7 @@ private func eyeGramIsAdmin(context: AccountContext) -> Bool {
     }
     return false
 }""", 1)
-admin_anchor = "        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
-            id: GGMenuTabID("eyegram.admin"),
-            parent: .root,
-            title: { "EyeGram Admin" }
-        ))
-        GGMenuRegistry.register(section: GGMenuSectionDescriptor(
-            id: GGMenuSectionID("eyegram.admin.overview"),
-            screen: .tab(GGMenuTabID("eyegram.admin")),
-            order: 100,
-            header: { "Управление" },
-            footer: { _ in "Подключение к Cloudflare Worker" }
-        ))
-        GGMenuRegistry.register(GGMenuRow(
-            id: "eyegram.admin.users",
-            section: GGMenuSectionID("eyegram.admin.overview"),
-            order: 100,
-            title: { "Пользователи" },
-            subtitle: { "Данные загружаются с сервера" },
-            icon: .system("person.2.fill"),
-            kind: .action({ menuContext in
-                let native = UINavigationController(rootViewController: EyeGramAdminViewController())
-                native.modalPresentationStyle = .pageSheet
-                menuContext.presentNative(native)
-            })
-        ))
-
-        ggRegisterMenuSkeleton()"
+admin_anchor = "        ggRegisterMenuSkeleton()"
 admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
             id: "eyegram.admin",
             placement: .ownSectionAfterMyProfile,
@@ -160,7 +134,34 @@ admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
 
 """
 assert admin_anchor in settings_ui, "EyeGram admin row anchor changed"
-settings_ui = settings_ui.replace(admin_anchor, admin_row + admin_anchor, 1)
+admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
+                    id: GGMenuTabID("eyegram.admin"),
+                    parent: .root,
+                    title: { "EyeGram Admin" }
+                ))
+                GGMenuRegistry.register(section: GGMenuSectionDescriptor(
+                    id: GGMenuSectionID("eyegram.admin.overview"),
+                    screen: .tab(GGMenuTabID("eyegram.admin")),
+                    order: 100,
+                    header: { "Управление" },
+                    footer: { _ in "Подключение к Cloudflare Worker" }
+                ))
+                GGMenuRegistry.register(GGMenuRow(
+                    id: "eyegram.admin.users",
+                    section: GGMenuSectionID("eyegram.admin.overview"),
+                    order: 100,
+                    title: { "Пользователи" },
+                    subtitle: { "Данные загружаются с сервера" },
+                    icon: .system("person.2.fill"),
+                    kind: .action({ menuContext in
+                        let native = UINavigationController(rootViewController: EyeGramAdminViewController())
+                        native.modalPresentationStyle = .pageSheet
+                        menuContext.presentNative(native)
+                    })
+                ))
+        
+"""
+settings_ui = settings_ui.replace(admin_anchor, admin_registration + admin_row + admin_anchor, 1)
 settings_ui = settings_ui.replace("placement: .ownSectionAfterMyProfile,", "placement: .aboveMyProfile,", 1)
 settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"EyeGram функции\"", 1)
 assert "return \"EyeGram функции\"" in settings_ui, "Ghost settings entry patch did not apply"
