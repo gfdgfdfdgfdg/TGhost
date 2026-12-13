@@ -154,7 +154,7 @@ test('role grant, delegated login, restriction, unblock and revocation on real r
   const password=randomBytes(15).toString('hex');
   const patch=(key,body)=>call(env,path+'/'+key,{token,method:'PATCH',body});
   const poll=async()=> (await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{build:'116'}})).json.policy;
-  const login=()=>call(env,'/api/admin/login',{method:'POST',body:{phone:d.body.phone,password}});
+  const login=()=>call(env,'/api/admin/login',{method:'POST',body:{installation_token:d.key,password}});
   assert.equal((await patch('status',{status:'banned'})).status,200);
   assert.equal((await poll()).blocked,true);
   assert.equal((await patch('role',{role:'admin',password})).json.error,'restore_access_first');
@@ -180,4 +180,58 @@ test('role grant, delegated login, restriction, unblock and revocation on real r
   await patch('role',{role:'user'});
   assert.equal((await login()).status,401);
   assert.equal((await poll()).user.role,'user');
+});
+
+test('phone-free grant requires both the assigned device and the separate password',async()=>{
+  const env=setup(),token=await owner(env);
+  const device=await enroll(env,{phone:'',telegram_id:'',display_name:''});
+  const other=await enroll(env,{phone:env.ADMIN_PHONE});
+  const password=randomBytes(16).toString('hex');
+  const grant=(role,p=password)=>call(env,'/api/admin/users/'+device.user.id+'/role',{method:'PATCH',token,body:{role,password:p}});
+  const login=(key,p=password)=>call(env,'/api/admin/login',{method:'POST',body:{installation_token:key,password:p}});
+  assert.equal((await grant('admin','short')).json.error,'invalid_admin_password');
+  assert.equal((await grant('admin')).status,200);
+  assert.equal((await login(other.key)).status,401);
+  assert.equal((await login(device.key,'incorrect')).status,401);
+  const active=await login(device.key);
+  assert.equal(active.status,200);
+  assert.equal(active.json.is_owner,false);
+  assert.equal(active.json.user.phone,null);
+  const asAdmin=active.json.token;
+  assert.equal((await call(env,'/api/admin/users/'+other.user.id+'/role',{method:'PATCH',token:asAdmin,body:{role:'admin',password}})).status,403);
+  assert.equal((await grant('user')).status,200);
+  assert.equal((await call(env,'/api/admin/me',{token:asAdmin})).status,401);
+  assert.equal((await login(device.key)).status,401);
+});
+test('reported contact never becomes an administrator login identifier',async()=>{
+  const env=setup(),token=await owner(env),device=await enroll(env);
+  const password=randomBytes(16).toString('hex');
+  const grant=await call(env,'/api/admin/users/'+device.user.id+'/role',{method:'PATCH',token,body:{role:'moderator',password}});
+  assert.equal(grant.status,200);
+  assert.equal(grant.json.user.phone,null);
+  assert.equal((await call(env,'/api/admin/login',{method:'POST',body:{phone:device.body.phone,password}})).status,401);
+  const session=await call(env,'/api/admin/login',{method:'POST',body:{installation_token:device.key,password}});
+  assert.equal(session.status,200);
+  assert.equal(session.json.user.role,'moderator');
+});
+test('anonymous registration accepts later partial fields and rejects mismatches without data loss',async()=>{
+  const env=setup(),d=await enroll(env,{phone:'',telegram_id:'',display_name:''});
+  const send=fields=>call(env,'/api/v2/installations',{method:'POST',body:{installation_id:d.id,installation_token:d.key,...fields}});
+  const first=await send({telegram_id:'9007199254740993'});
+  assert.equal(first.json.policy.user.reported_telegram_id,'9007199254740993');
+  assert.equal(first.json.policy.user.identity_verified,false);
+  await send({phone:'+1 (555) 555-1234'});
+  await send({username:'alice'});
+  assert.equal((await send({telegram_id:'888',username:'other'})).status,409);
+  const u=(await send({phone:'',display_name:'Alice'})).json.policy.user;
+  assert.equal(u.reported_phone,'+15555551234');
+  assert.equal(u.username,'alice');
+  assert.equal(u.id,d.user.id);
+  assert.equal(u.reported_telegram_id,'9007199254740993');
+});
+test('a second installation ID cannot reuse a token or leave an orphan',async()=>{
+  const env=setup(),device=await enroll(env);
+  const result=await call(env,'/api/v2/installations',{method:'POST',body:{...device.body,installation_id:randomUUID()}});
+  assert.equal(result.status,409);
+  assert.equal(env.DB.sql.prepare('SELECT count(*) AS n FROM users').get().n,1);
 });

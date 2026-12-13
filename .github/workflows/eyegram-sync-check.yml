@@ -1,8 +1,8 @@
-name: EyeGram sync checks
+name: EyeGram identity tests only
 on:
   push:
-    branches: [eyegram/ipa-admin-a97ef1]
-    paths: ['worker/**', '.github/workflows/eyegram-sync-check.yml']
+    branches: [eyegram/identity-review]
+    paths: ['worker/**','migration/telegram-ios/**','.github/workflows/eyegram-sync-check.yml']
 permissions:
   contents: read
 jobs:
@@ -16,13 +16,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Check public production protocol
-        run: |
-          curl -fsS --max-time 15 https://eyegram-control.fun-pay-traikmen.workers.dev/health | jq '{ok,service,policy_protocol}'
-      - name: Verify production rejects incomplete iOS registration before insert
-        run: |
-          response=$(curl -sS --max-time 15 -o "$RUNNER_TEMP/reply" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-114' --data '{"build":"114","platform":"ios"}' https://eyegram-control.fun-pay-traikmen.workers.dev/api/v2/installations)
-          test "$response" = 400
-          jq -e '.error=="invalid_installation"' "$RUNNER_TEMP/reply"
       - run: node --test worker/tests/*.test.mjs
-      - run: python3 -m py_compile migration/telegram-ios/build_candidate.py

@@ -26,7 +26,7 @@ async function route(request, env) {
   if (path.startsWith('/api/admin/')) {
     const actor = await requireSession(request, env, 'admin');
     if (actor instanceof Response) return actor;
-    if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: actor.phone_e164 === normalizePhone(env.ADMIN_PHONE), supported_features: [...supportedFeatures] });
+    if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: ownsPanel(actor,env), supported_features: [...supportedFeatures] });
     if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env);
     if (request.method === 'POST' && path === '/api/admin/link-installation') {
       await ensureRuntimeSchema(env);
@@ -65,13 +65,30 @@ async function route(request, env) {
   return json({ error: 'not_found' }, 404);
 }
 
+function ownsPanel(user,env) {
+  const owner = normalizePhone(env.ADMIN_PHONE);
+  return Boolean(owner && user?.phone_e164 === owner && user.role === 'admin');
+}
+
 async function adminLogin(request, env) {
   await ensureRuntimeSchema(env);
   const body = await readJson(request);
   const phone = normalizePhone(body.phone);
-  if (!phone) return json({ error: 'invalid_credentials' }, 401);
-  let user = await env.DB.prepare('SELECT * FROM users WHERE phone_e164=?').bind(phone).first();
-  const isOwner = phone === normalizePhone(env.ADMIN_PHONE);
+  const deviceLogin = body.installation_token !== undefined;
+  const isOwner = !deviceLogin && Boolean(phone && phone === normalizePhone(env.ADMIN_PHONE));
+  if (typeof body.password !== 'string' || !body.password || body.password.length > 256)
+    return json({error:'invalid_credentials'},401);
+  let user = null;
+  if (deviceLogin) {
+    const secret = body.installation_token;
+    if (typeof secret === 'string' && /^[0-9a-f]{64}$/i.test(secret)) {
+      user = await env.DB.prepare(`SELECT u.* FROM installations i JOIN users u ON u.id=i.user_id
+        WHERE i.token_hash=?`).bind(await sha256(secret)).first();
+      if (ownsPanel(user,env)) user = null;
+    }
+  } else if (phone) {
+    user = await env.DB.prepare('SELECT * FROM users WHERE phone_e164=?').bind(phone).first();
+  }
   let valid = false;
   if (isOwner) {
     valid = await verifyPassword(body.password || '', env.ADMIN_PASSWORD_HASH || '');
@@ -156,8 +173,8 @@ async function listUsers(url, env) {
 
 function mutationError(actor, target, env, permission) {
   if (!target) return json({ error: 'user_not_found' }, 404);
-  if (target.id === actor.id || target.phone_e164 === normalizePhone(env.ADMIN_PHONE)) return json({ error: 'protected_user' }, 403);
-  if (target.role !== 'user' && actor.phone_e164 !== normalizePhone(env.ADMIN_PHONE)) return json({ error: 'owner_required' }, 403);
+  if (target.id === actor.id || ownsPanel(target,env)) return json({ error: 'protected_user' }, 403);
+  if (target.role !== 'user' && !ownsPanel(actor,env)) return json({ error: 'owner_required' }, 403);
   if (permission === 'features' && actor.role === 'moderator') return json({ error: 'permission_denied' }, 403);
   return null;
 }
@@ -220,21 +237,24 @@ async function updateFeatures(request, env, actor, targetId) {
 }
 
 async function updateRole(request, env, actor, targetId) {
-  if (actor.phone_e164 !== normalizePhone(env.ADMIN_PHONE)) return json({error:'owner_required'},403);
+  if (!ownsPanel(actor,env)) return json({error:'owner_required'},403);
   const body = await readJson(request);
   if (!['user','moderator','admin'].includes(body.role)) return json({error:'invalid_role'},400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
   if (!target || target.id === actor.id) return json({error:'protected_user'},403);
-  const phone = normalizePhone(target.phone_e164 || target.reported_phone);
+  if (ownsPanel(target,env)) return json({error:"protected_user"},403);
   if (body.role !== 'user' && (target.status === 'restricted' || (await policyForUser(env,target)).blocked))
     return json({error:'restore_access_first'},409);
-  if (body.role !== 'user' && (!phone || String(body.password || '').length < 10)) return json({error:'phone_or_password_required'},400);
-  // An administrator credential can only be assigned by the authenticated owner.
-  const collision = phone ? await env.DB.prepare('SELECT id FROM users WHERE phone_e164=? AND id<>?').bind(phone,targetId).first() : null;
-  if (body.role !== 'user' && collision) return json({error:'phone_already_assigned'},409);
+  if (body.role !== 'user') {
+    if (typeof body.password !== 'string' || body.password.trim().length < 10 || body.password.length > 256)
+      return json({error:'invalid_admin_password'},400);
+    const linked = await env.DB.prepare('SELECT id FROM installations WHERE user_id=? LIMIT 1').bind(targetId).first();
+    if (!linked && !target.phone_e164) return json({error:'installation_required'},409);
+  }
+  // A reported phone or Telegram ID never becomes a login identifier.
   const passwordHash = body.role === 'user' ? null : await hashPassword(String(body.password));
   const statements = [
-    env.DB.prepare("UPDATE users SET role=?,phone_e164=?,updated_at=datetime('now') WHERE id=?").bind(body.role,body.role === "user" ? target.phone_e164 : phone,targetId),
+    env.DB.prepare("UPDATE users SET role=?,updated_at=datetime('now') WHERE id=?").bind(body.role,targetId),
     env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId)
   ];
   if (body.role === 'user') statements.push(env.DB.prepare('DELETE FROM admin_credentials WHERE user_id=?').bind(targetId));
@@ -257,24 +277,38 @@ async function enrollInstallation(request, env) {
   const digest = await sha256(token);
   let registration = await env.DB.prepare('SELECT * FROM installations WHERE id=?').bind(id).first();
   if (registration && !timingSafeEqual(encoder.encode(registration.token_hash),encoder.encode(digest))) return json({error:'installation_conflict'},409);
+  const tid = String(body.telegram_id ?? '').trim();
+  if (tid && !/^[1-9][0-9]{0,19}$/.test(tid)) return json({error:'invalid_telegram_id'},400);
+  const phone = normalizePhone(body.phone);
+  const field = (value,limit)=>typeof value==='string' ? value.trim().slice(0,limit) : null;
+  const username = field(body.username,64), name = field(body.display_name,128);
   if (!registration) {
-    // Never merge unverified claims with an existing phone, Telegram ID or administrator.
-    const user = await env.DB.prepare(`INSERT INTO users(reported_phone,reported_telegram_id,username,display_name)
-      VALUES(?,?,?,?) RETURNING *`).bind(normalizePhone(body.phone),String(body.telegram_id || '').slice(0,30),
-        String(body.username || '').slice(0,64) || null,String(body.display_name || '').slice(0,128) || null).first();
-    try { await env.DB.prepare('INSERT INTO installations(id,user_id,token_hash) VALUES(?,?,?)').bind(id,user.id,digest).run(); }
-    catch { return json({error:'enrollment_conflict'},409); }
-  }
-  if (registration) {
-    const row = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(registration.user_id).first();
-    const tid = String(body.telegram_id || '').slice(0,30);
-    if (!row || (row.reported_telegram_id && tid && row.reported_telegram_id !== tid))
-      return json({error:'installation_account_mismatch'},409);
-    if (!row.telegram_id && typeof body.username === 'string' && typeof body.display_name === 'string') {
-      await env.DB.prepare(`UPDATE users SET username=?,display_name=?,reported_telegram_id=COALESCE(NULLIF(?,''),reported_telegram_id),
-        reported_phone=COALESCE(?,reported_phone),updated_at=datetime('now') WHERE id=?`)
-        .bind(body.username.slice(0,64)||null,body.display_name.slice(0,128)||null,tid,normalizePhone(body.phone),row.id).run();
+    const marker = crypto.randomUUID();
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO users(installation_id,reported_phone,reported_telegram_id,username,display_name)
+          VALUES(?,?,?,?,?)`).bind(marker,phone,tid||null,username||null,name||null),
+        env.DB.prepare(`INSERT INTO installations(id,user_id,token_hash)
+          SELECT ?,id,? FROM users WHERE installation_id=?`).bind(id,digest,marker)
+      ]);
+    } catch (error) {
+      registration = await env.DB.prepare('SELECT * FROM installations WHERE id=?').bind(id).first();
+      if (!registration || registration.token_hash!==digest) {
+        if (/unique constraint/i.test(String(error))) return json({error:'installation_conflict'},409);
+        throw error;
+      }
     }
+  }
+  if (registration && (tid || phone || username!==null || name!==null)) {
+    const change = await env.DB.prepare(`UPDATE users SET
+      username=CASE WHEN ? IS NULL THEN username ELSE NULLIF(?,'') END,
+      display_name=COALESCE(NULLIF(?,''),display_name),
+      reported_telegram_id=COALESCE(NULLIF(?,''),reported_telegram_id),
+      reported_phone=COALESCE(?,reported_phone),updated_at=datetime('now')
+      WHERE id=? AND (telegram_id IS NULL OR telegram_id=?)
+      AND (NULLIF(reported_telegram_id,'') IS NULL OR reported_telegram_id=? OR ?='')
+      RETURNING id`).bind(username,username,name,tid,phone,registration.user_id,tid,tid,tid).first();
+    if (!change) return json({error:'installation_account_mismatch'},409);
   }
   return installationHeartbeat(request,env,body,token);
 }
@@ -407,7 +441,11 @@ async function audit(env, actor, target, action, details) {
 
 function publicUser(u) { return { identity_verified: Boolean(u.telegram_id), reported_phone: u.reported_phone, reported_telegram_id: u.reported_telegram_id, asn: u.asn, network_name: u.network_name, id: u.id, telegram_id: u.telegram_id, phone: u.phone_e164, username: u.username, display_name: u.display_name, role: u.role, status: u.status, ban_reason: u.ban_reason, ban_expires_at: u.ban_expires_at, created_at: u.created_at, updated_at: u.updated_at, last_seen_at: u.last_seen_at, last_ip: u.last_ip, country: u.country, region: u.region, city: u.city, timezone: u.timezone, colo: u.colo, app_version: u.app_version, app_build: u.app_build, override_count: u.override_count }; }
 function effectiveBan(u) { return u.status === 'banned' && (!u.ban_expires_at || Date.parse(u.ban_expires_at) > Date.now()); }
-function normalizePhone(v) { const s = String(v || '').replace(/[^\d+]/g, ''); return /^\+\d{10,15}$/.test(s) ? s : null; }
+function normalizePhone(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[ ()-]/g,'');
+  return /^\+[1-9]\d{6,14}$/.test(s) ? s : null;
+}
 function bearer(r) { const h = r.headers.get('Authorization') || ''; return h.startsWith('Bearer ') ? h.slice(7) : null; }
 function cookieValue(r, name) { const match = (r.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`)); return match ? decodeURIComponent(match[1]) : null; }
 function cookie(name, value, maxAge) { return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`; }
