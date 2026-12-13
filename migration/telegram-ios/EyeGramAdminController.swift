@@ -2,6 +2,10 @@ import Foundation
 import UIKit
 import GGCore
 import Security
+import AccountContext
+import TelegramCore
+import Postbox
+import GGHooks
 
 private enum EyeGramInstallation {
     private static let lock = NSLock()
@@ -212,6 +216,11 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         guard EyeGramAccess.shared.isCurrent(accountId) else { sessionEnded(); return }
         authenticated = true
         isOwner = reply["is_owner"] as? Bool == true
+        if isOwner {
+            UserDefaults.standard.set(true, forKey: "EyeGram.OwnerMenu." + accountId)
+            UserDefaults.standard.set(true, forKey: "EyeGram.Admin." + accountId)
+            eyeGramRefreshMenu()
+        }
         if !isOwner {
             navigationItem.rightBarButtonItems = navigationItem.rightBarButtonItems?.filter { $0.action != #selector(linkProfile) }
         }
@@ -233,13 +242,25 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     private func login(_ message: String = "Введите пароль EyeGram Admin") {
         let alert = UIAlertController(title: "Доступ администратора", message: message, preferredStyle: .alert)
+        if ownerPhone == nil && UserDefaults.standard.bool(forKey: "EyeGram.OwnerMenu." + accountId) { ownerPhone = "" }
+        if let phone = ownerPhone {
+            alert.addTextField {
+                $0.placeholder = "Телефон с кодом страны"
+                $0.keyboardType = .phonePad
+                $0.textContentType = .telephoneNumber
+                $0.text = phone
+            }
+        }
         alert.addTextField { $0.placeholder = "Пароль"; $0.isSecureTextEntry = true; $0.textContentType = .password }
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.dismiss(animated: true) })
         alert.addAction(UIAlertAction(title: "Войти", style: .default) { [weak self, weak alert] _ in
-            guard let panel = self else { return }
-            let password = alert?.textFields?.first?.text ?? ""
+            guard let panel = self, EyeGramAccess.shared.isCurrent(panel.accountId) else { return }
+            let password = alert?.textFields?.last?.text ?? ""
             var body: [String: Any] = ["password": password]
-            if let phone = panel.ownerPhone, !phone.isEmpty {
+            if panel.ownerPhone != nil {
+                let phone = alert?.textFields?.first?.text?.filter { $0.isNumber } ?? ""
+                guard (7...15).contains(phone.count) else { panel.login("Введите телефон с кодом страны."); return }
+                panel.ownerPhone = phone
                 body["phone"] = "+" + phone
             } else {
                 let key = "EyeGram.Installation." + panel.accountId
@@ -253,8 +274,8 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
                 switch result {
                 case let .success(reply): panel.didAuthenticate(reply)
                 case let .failure(error):
-                    if (error as NSError).code == 401 { panel.login("Проверьте пароль и права этого устройства.") }
-                    else { panel.showError(error.localizedDescription) }
+                    if (error as NSError).code == 401 { panel.login(panel.ownerPhone == nil ? "Проверьте пароль и права этого устройства." : "Проверьте телефон и пароль.") }
+                    else { panel.login(error.localizedDescription) }
                 }
             }
         })
@@ -580,7 +601,31 @@ public final class EyeGramAccess: NSObject {
 
     func isCurrent(_ account: String) -> Bool { !id.isEmpty && id == account }
 
+    // Recovery entry independent of Telegram's first profile snapshot.
+    // Only server authentication can grant access to the panel.
+    private static let registerOwnerLogin: Void = {
+        GGMenuRegistry.register(GGMenuRow(
+            id: "eyegram.owner.login", section: GGMenuSectionID("eyegram.sync"), order: 100,
+            title: { "Вход владельца EyeGram Admin" },
+            subtitle: { "Телефон и пароль администратора" },
+            icon: .system("lock.shield"),
+            kind: .action({ menuContext in
+                let context = menuContext.context
+                let admin = EyeGramAdminViewController()
+                admin.accountId = String(context.account.peerId.id._internalGetInt64Value())
+                admin.ownerPhone = ""
+                admin.syncProfile = { done in
+                    DispatchQueue.main.async { eyeGramSyncProfile(context: context, link: true, done: done) }
+                }
+                let native = UINavigationController(rootViewController: admin)
+                native.modalPresentationStyle = .pageSheet
+                menuContext.presentNative(native)
+            })
+        ))
+    }()
+
     public func activate(_ account: String?, window: UIWindow?) {
+        _ = Self.registerOwnerLogin
         generation += 1
         busy = false
         timer?.invalidate()
@@ -649,12 +694,21 @@ public final class EyeGramAccess: NSObject {
             let role = user["role"] as? String ?? "user"
             let elevated = full && (role == "admin" || role == "moderator")
             let roleKey = "EyeGram.Admin." + self.id
+            let ownerKey = "EyeGram.OwnerMenu." + self.id
+            if elevated, let owner = reply["owner_login"] as? Bool, defaults.bool(forKey: ownerKey) != owner {
+                defaults.set(owner, forKey: ownerKey)
+                eyeGramRefreshMenu()
+            }
             let previousRole = defaults.string(forKey: roleKey + ".role")
             if elevated && previousRole != nil && previousRole != role { EyeGramAdminAPI.shared.reset() }
             defaults.set(role, forKey: roleKey + ".role")
-            if defaults.bool(forKey: roleKey) != elevated {
-                defaults.set(elevated, forKey: roleKey)
-                if !elevated { EyeGramAdminAPI.shared.reset() }
+            // A menu hint never authorizes a request. An unlinked owner may have a user installation.
+            let visible = elevated || (full && defaults.bool(forKey: ownerKey))
+            if !elevated && (previousRole == "admin" || previousRole == "moderator" || (!full && defaults.bool(forKey: roleKey))) {
+                EyeGramAdminAPI.shared.reset()
+            }
+            if defaults.bool(forKey: roleKey) != visible {
+                defaults.set(visible, forKey: roleKey)
                 eyeGramRefreshMenu()
             }
             if self.locked {

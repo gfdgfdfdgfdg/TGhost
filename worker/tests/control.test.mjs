@@ -418,3 +418,24 @@ test('IP ceiling survives account rotation and reports Retry-After',async()=>{
   assert.equal(response.status,429);
   assert.equal(Number(response.headers.get('Retry-After')),(await response.json()).retry_after);
 });
+
+test('owner menu follows authenticated installation link, never a reported number',async()=>{
+  const env=setup(),token=await owner(env);
+  const mine=await enroll(env,{phone:env.ADMIN_PHONE});
+  const peer=await enroll(env,{phone:env.ADMIN_PHONE});
+  const ping=d=>call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{}});
+  assert.equal((await ping(mine)).json.owner_login,false);
+  assert.equal((await call(env,'/api/admin/link-installation',{method:'POST',token,body:{installation_token:mine.key}})).status,200);
+  assert.equal((await ping(mine)).json.owner_login,true);
+  assert.equal((await ping(peer)).json.owner_login,false);
+});
+
+test('iOS credential storage and owner fallback source invariants',()=>{
+  const swift=readFileSync(new URL('../../migration/telegram-ios/EyeGramAdminController.swift',import.meta.url),'utf8');
+  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,3);
+  assert.doesNotMatch(swift,/defaults\.set\(token,|UserDefaults\.standard\.set\(token,/);
+  assert.match(swift,/kSecAttrAccessibleWhenUnlockedThisDeviceOnly/);
+  assert.match(swift,/SecItemAdd[^]*?\(status, value\) = lookup\(\)[^]*?guard value == candidate[^]*?removeObject\(forKey: oldKey\)/);
+  assert.match(swift,/id: "eyegram.owner.login", section: GGMenuSectionID\("eyegram.sync"\)/);
+  assert.match(swift,/let visible = elevated \|\| \(full && defaults.bool\(forKey: ownerKey\)\)/);
+});

@@ -382,7 +382,7 @@ async function installationHeartbeat(request, env, suppliedBody, suppliedToken) 
       cf.asn ? String(cf.asn) : null,cf.asOrganization || null,String(body.app_version || '').slice(0,30),
       String(body.build || '').slice(0,30),registration.user_id).run();
   const user = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(registration.user_id).first();
-  return json({ok:true,policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
+  return json({ok:true,owner_login:ownsPanel(user,env),policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
 }
 
 const schemaPromises = new WeakMap();
