@@ -100,3 +100,23 @@ test('search includes reported identity and display name; bad expiry leaves stat
   const r=await call(env,'/api/admin/users/'+device.user.id+'/status',{method:'PATCH',token:admin,body:{status:'banned',expires_at:'invalid'}});
   assert.equal(r.status,400);assert.equal((await call(env,'/api/admin/users/'+device.user.id,{token:admin})).json.user.status,'active');
 });
+
+test('114 registration, refreshed handle, secure admin linking and server metadata',async()=>{
+  const env=setup(),admin=await owner(env);
+  const friend=await enroll(env,{username:'first'});
+  const link=key=>call(env,'/api/admin/link-installation',{method:'POST',token:admin,body:{installation_token:key}});
+  assert.equal((await link(friend.key)).status,403);
+  const mine=await enroll(env,{phone:env.ADMIN_PHONE,username:'adminhandle',telegram_id:'7654321'});
+  assert.equal((await link(mine.key)).status,200);
+  const me=(await call(env,'/api/admin/me',{token:admin})).json;
+  assert.equal(me.username,'adminhandle');
+  assert.equal(me.last_ip,'2001:db8::123');
+  assert.equal(me.identity_verified,false);
+  const post=body=>call(env,'/api/v2/installations',{method:'POST',body});
+  assert.equal((await post({...friend.body,username:'second'})).status,200);
+  assert.equal((await post({...friend.body,telegram_id:'7654321'})).status,409);
+  const rows=(await call(env,'/api/admin/users?q=second',{token:admin})).json.users;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].id,friend.user.id);
+  assert.equal(rows[0].features['app.access'],true);
+});

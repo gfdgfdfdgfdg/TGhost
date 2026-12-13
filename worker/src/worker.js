@@ -29,15 +29,25 @@ async function route(request, env) {
     if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: actor.phone_e164 === normalizePhone(env.ADMIN_PHONE), supported_features: [...supportedFeatures] });
     if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env);
     if (request.method === 'POST' && path === '/api/admin/link-installation') {
+      await ensureRuntimeSchema(env);
       const body = await readJson(request);
       if (!/^[0-9a-f]{64}$/i.test(body.installation_token || '')) return json({error:'invalid_installation'},400);
       const installed = await env.DB.prepare('SELECT * FROM installations WHERE token_hash=?').bind(await sha256(body.installation_token)).first();
       if (!installed) return json({error:'installation_not_found'},404);
       const deviceUser = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(installed.user_id).first();
       if (normalizePhone(deviceUser.reported_phone || deviceUser.phone_e164) !== actor.phone_e164) return json({error:'account_mismatch'},403);
+      if (deviceUser.id === actor.id) return json({ok:true});
+      if (deviceUser.role !== 'user' || deviceUser.telegram_id || deviceUser.status !== 'active')
+        return json({error:'link_not_allowed'},403);
       await env.DB.batch([
+        env.DB.prepare(`UPDATE users SET username=COALESCE(?,username),display_name=COALESCE(?,display_name),
+          reported_telegram_id=?,last_ip=?,country=?,city=?,region=?,network_name=?,asn=?,colo=?,timezone=?,
+          app_version=?,app_build=?,last_seen_at=?,updated_at=datetime('now') WHERE id=?`)
+          .bind(deviceUser.username,deviceUser.display_name,deviceUser.reported_telegram_id,deviceUser.last_ip,
+            deviceUser.country,deviceUser.city,deviceUser.region,deviceUser.network_name,deviceUser.asn,
+            deviceUser.colo,deviceUser.timezone,deviceUser.app_version,deviceUser.app_build,deviceUser.last_seen_at,actor.id),
         env.DB.prepare('UPDATE installations SET user_id=? WHERE id=?').bind(actor.id,installed.id),
-        auditStatement(env,actor.id,actor.id,'installation.linked',{})
+        auditStatement(env,actor.id,actor.id,'installation.linked',{source_id:deviceUser.id})
       ]);
       return json({ok:true});
     }
@@ -116,12 +126,22 @@ async function listUsers(url, env) {
   const rows = await env.DB.prepare(`SELECT u.*, COUNT(o.feature_key) override_count FROM users u
     LEFT JOIN user_feature_overrides o ON o.user_id=u.id
     WHERE (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
-    GROUP BY u.id ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, u.updated_at DESC LIMIT 200`)
+    GROUP BY u.id ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, u.last_seen_at DESC, u.id DESC LIMIT 200`)
     .bind(query, like, like, like, like, like, like).all();
   const users = [];
-  for (const row of rows.results) {
-    const policy = await policyForUser(env, row);
-    users.push({ ...publicUser(row), features: policy.features });
+  if (rows.results.length) {
+    const ids = rows.results.map(u=>u.id);
+    const catalog = (await env.DB.prepare('SELECT feature_key,default_enabled FROM feature_catalog').all()).results;
+    const byUser = new Map();
+    for (let i=0;i<ids.length;i+=90) {
+      const chunk = ids.slice(i,i+90);
+      const overrides = await env.DB.prepare('SELECT user_id,feature_key,enabled,expires_at FROM user_feature_overrides WHERE user_id IN ('+chunk.map(()=>'?').join(',')+')').bind(...chunk).all();
+      for (const o of overrides.results) byUser.set(o.user_id+':'+o.feature_key,o);
+    }
+    for (const row of rows.results) {
+      const policy = computePolicy(row,catalog.map(c=>({...c,...byUser.get(row.id+':'+c.feature_key)})));
+      users.push({...policy.user,features:policy.features});
+    }
   }
   return json({ users, limit: 200, truncated: users.length === 200, supported_features: [...supportedFeatures] });
 }
@@ -233,6 +253,17 @@ async function enrollInstallation(request, env) {
     try { await env.DB.prepare('INSERT INTO installations(id,user_id,token_hash) VALUES(?,?,?)').bind(id,user.id,digest).run(); }
     catch { return json({error:'enrollment_conflict'},409); }
   }
+  if (registration) {
+    const row = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(registration.user_id).first();
+    const tid = String(body.telegram_id || '').slice(0,30);
+    if (!row || (row.reported_telegram_id && tid && row.reported_telegram_id !== tid))
+      return json({error:'installation_account_mismatch'},409);
+    if (!row.telegram_id && typeof body.username === 'string' && typeof body.display_name === 'string') {
+      await env.DB.prepare(`UPDATE users SET username=?,display_name=?,reported_telegram_id=COALESCE(NULLIF(?,''),reported_telegram_id),
+        reported_phone=COALESCE(?,reported_phone),updated_at=datetime('now') WHERE id=?`)
+        .bind(body.username.slice(0,64)||null,body.display_name.slice(0,128)||null,tid,normalizePhone(body.phone),row.id).run();
+    }
+  }
   return installationHeartbeat(request,env,body,token);
 }
 async function installationHeartbeat(request, env, suppliedBody, suppliedToken) {
@@ -284,9 +315,13 @@ async function listAudit(env) {
 async function policyForUser(env, user) {
   const rows = await env.DB.prepare(`SELECT c.feature_key,c.default_enabled,o.enabled,o.expires_at FROM feature_catalog c
     LEFT JOIN user_feature_overrides o ON o.feature_key=c.feature_key AND o.user_id=?`).bind(user.id).all();
+  return computePolicy(user,rows.results);
+}
+
+function computePolicy(user,rows) {
   const now = Date.now();
   const features = {};
-  for (const row of rows.results) {
+  for (const row of rows) {
     const overrideActive = row.enabled !== null && row.enabled !== undefined && (!row.expires_at || Date.parse(row.expires_at) > now);
     features[row.feature_key] = overrideActive ? Boolean(row.enabled) : Boolean(row.default_enabled);
   }
