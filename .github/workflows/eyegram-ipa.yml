@@ -1,8 +1,5 @@
 name: GHOSTGRAM native feature build
 on:
-  push:
-    branches: [eyegram/ipa-admin-a97ef1]
-    paths: ["migration/telegram-ios/**"]
   workflow_dispatch:
 permissions:
   contents: read
