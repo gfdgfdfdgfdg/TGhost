@@ -148,3 +148,36 @@ test('profile without public name is visible and identifiable by receipt',async(
   const r=await call(env,'/api/admin/users?q='+encodeURIComponent('№'+d.user.id),{token});
   assert.equal(r.json.users[0].display_name,'EyeGram №'+d.user.id);
 });
+
+test('role grant, delegated login, restriction, unblock and revocation on real routes', async()=>{
+  const env=setup(), token=await owner(env), d=await enroll(env), path='/api/admin/users/'+d.user.id;
+  const password=randomBytes(15).toString('hex');
+  const patch=(key,body)=>call(env,path+'/'+key,{token,method:'PATCH',body});
+  const poll=async()=> (await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{build:'116'}})).json.policy;
+  const login=()=>call(env,'/api/admin/login',{method:'POST',body:{phone:d.body.phone,password}});
+  assert.equal((await patch('status',{status:'banned'})).status,200);
+  assert.equal((await poll()).blocked,true);
+  assert.equal((await patch('role',{role:'admin',password})).json.error,'restore_access_first');
+  await patch('status',{status:'active'});
+  assert.equal((await patch('role',{role:'admin',password})).status,200);
+  assert.equal((await poll()).user.role,'admin');
+  const session=await login();
+  assert.equal(session.status,200);
+  const me=()=>call(env,'/api/admin/me',{token:session.json.token});
+  assert.equal((await me()).status,200);
+  await patch('status',{status:'restricted'});
+  const p=await poll();
+  assert.equal(p.blocked,false);
+  for(const k of ['ghost.deleted_messages','appearance.premium'])assert.equal(p.features[k],false);
+  assert.equal((await me()).status,401);
+  assert.equal((await login()).status,401);
+  await patch('status',{status:'active'});
+  await patch('features',{features:{'app.access':false}});
+  assert.equal((await poll()).blocked,true);
+  assert.equal((await login()).status,401);
+  await patch('features',{features:{'app.access':true}});
+  assert.equal((await login()).status,200);
+  await patch('role',{role:'user'});
+  assert.equal((await login()).status,401);
+  assert.equal((await poll()).user.role,'user');
+});

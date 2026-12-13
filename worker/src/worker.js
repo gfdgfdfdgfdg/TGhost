@@ -80,7 +80,7 @@ async function adminLogin(request, env) {
     const credential = await env.DB.prepare('SELECT password_hash FROM admin_credentials WHERE user_id=?').bind(user.id).first();
     valid = Boolean(credential && await verifyPassword(body.password || '', credential.password_hash));
   }
-  if (!valid || !user || effectiveBan(user)) {
+  if (!valid || !user || effectiveBan(user) || (!isOwner && (user.status === 'restricted' || (await policyForUser(env,user)).blocked))) {
     await delay(350);
     return json({ error: 'invalid_credentials' }, 401);
   }
@@ -190,7 +190,7 @@ async function updateStatus(request, env, actor, targetId) {
     auditStatement(env,actor.id,targetId,'user.status_changed',{status:body.status,reason,expires_at:expiry})
   ];
   // Keep the installation credential: a blocked device must still fetch its ban and later unban.
-  if (body.status === 'banned') statements.push(env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId));
+  if (body.status !== 'active') statements.push(env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId));
   await env.DB.batch(statements);
   return userDetail(env,targetId);
 }
@@ -212,6 +212,8 @@ async function updateFeatures(request, env, actor, targetId) {
       VALUES(?,?,?,?,?) ON CONFLICT(user_id,feature_key) DO UPDATE SET enabled=excluded.enabled,
       reason=excluded.reason,expires_at=excluded.expires_at,updated_at=datetime('now')`).bind(targetId,key,value ? 1 : 0,reason,expiry));
   statements.push(env.DB.prepare("UPDATE users SET updated_at=datetime('now') WHERE id=?").bind(targetId));
+  if (body.features['app.access'] === false)
+    statements.push(env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId));
   statements.push(auditStatement(env,actor.id,targetId,'user.features_changed',{features:body.features,reason}));
   await env.DB.batch(statements);
   return userDetail(env,targetId);
@@ -224,13 +226,15 @@ async function updateRole(request, env, actor, targetId) {
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
   if (!target || target.id === actor.id) return json({error:'protected_user'},403);
   const phone = normalizePhone(target.phone_e164 || target.reported_phone);
+  if (body.role !== 'user' && (target.status === 'restricted' || (await policyForUser(env,target)).blocked))
+    return json({error:'restore_access_first'},409);
   if (body.role !== 'user' && (!phone || String(body.password || '').length < 10)) return json({error:'phone_or_password_required'},400);
   // An administrator credential can only be assigned by the authenticated owner.
   const collision = phone ? await env.DB.prepare('SELECT id FROM users WHERE phone_e164=? AND id<>?').bind(phone,targetId).first() : null;
-  if (collision) return json({error:'phone_already_assigned'},409);
+  if (body.role !== 'user' && collision) return json({error:'phone_already_assigned'},409);
   const passwordHash = body.role === 'user' ? null : await hashPassword(String(body.password));
   const statements = [
-    env.DB.prepare("UPDATE users SET role=?,phone_e164=?,updated_at=datetime('now') WHERE id=?").bind(body.role,phone,targetId),
+    env.DB.prepare("UPDATE users SET role=?,phone_e164=?,updated_at=datetime('now') WHERE id=?").bind(body.role,body.role === "user" ? target.phone_e164 : phone,targetId),
     env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId)
   ];
   if (body.role === 'user') statements.push(env.DB.prepare('DELETE FROM admin_credentials WHERE user_id=?').bind(targetId));
@@ -334,6 +338,10 @@ function computePolicy(user,rows) {
     features[row.feature_key] = overrideActive ? Boolean(row.enabled) : Boolean(row.default_enabled);
   }
   if (effectiveBan(user)) features['app.access'] = false;
+  if (user.status === 'restricted' || !features['app.access']) {
+    features['ghost.deleted_messages'] = false;
+    features['appearance.premium'] = false;
+  }
   const status = user.status === 'banned' && !effectiveBan(user) ? 'active' : user.status;
   return { version: 2, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
 }
@@ -357,7 +365,7 @@ async function requireSession(request, env, kind) {
   if (!token) return json({ error: 'unauthorized' }, 401);
   const row = await env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
     WHERE s.token_hash=? AND s.kind=? AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')`).bind(await sha256(token), kind).first();
-  if (!row || effectiveBan(row) || (kind === 'admin' && !['admin', 'moderator'].includes(row.role))) return json({ error: 'unauthorized' }, 401);
+  if (!row || effectiveBan(row) || (kind === 'admin' && (!['admin', 'moderator'].includes(row.role) || row.status==='restricted' || (await policyForUser(env,row)).blocked))) return json({ error: 'unauthorized' }, 401);
   return row;
 }
 
