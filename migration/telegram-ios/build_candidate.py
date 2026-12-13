@@ -136,7 +136,11 @@ admin_anchor = "        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
             title: { "Пользователи" },
             subtitle: { "Данные загружаются с сервера" },
             icon: .system("person.2.fill"),
-            kind: .action({ _ in })
+            kind: .action({ menuContext in
+                let native = UINavigationController(rootViewController: EyeGramAdminViewController())
+                native.modalPresentationStyle = .pageSheet
+                menuContext.presentNative(native)
+            })
         ))
 
         ggRegisterMenuSkeleton()"
@@ -165,7 +169,7 @@ settings_ui_path.write_text(settings_ui)
 # Copy the audited native administrator screens into the upstream module.
 admin_native_source = root / "migration/telegram-ios/EyeGramAdminController.swift"
 admin_native_target = source / "Ghostgram/GGSettingsUI/Sources/Screens/EyeGramAdminController.swift"
-# Legacy UIKit admin controller is intentionally excluded from this build.
+admin_native_target.write_text(admin_native_source.read_text(encoding="utf-8"), encoding="utf-8")
 
 # Replace remaining user-facing legacy brand strings without renaming internal
 # Ghostgram modules, Swift types, imports or filesystem paths.
@@ -256,7 +260,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=112", "--configuration=release_arm64"]
+           "--buildNumber=113", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -273,7 +277,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build112-ARM64.ipa"
+    target = out / "EyeGram-13.0-build113-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
