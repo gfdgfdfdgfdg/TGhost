@@ -143,6 +143,16 @@ private func eyeGramIsAdmin(context: AccountContext) -> Bool {
 }""", 1)
 admin_anchor = "        ggRegisterMenuSkeleton()"
 admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
+            id: "eyegram.profile", placement: .ownSectionAfterMyProfile, order: 2,
+            icon: { _ in ggSettingsTileIcon() },
+            title: { "Профиль EyeGram" },
+            action: { context, navigationController in
+                if let screen = ggMakeMenuScreen(context: context, screen: .tab(GGMenuTabID("eyegram.profile")), focusRowId: nil) {
+                    navigationController?.pushViewController(screen)
+                }
+            }
+        ), order: 2)
+        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
             id: "eyegram.admin",
             placement: .ownSectionAfterMyProfile,
             order: 1,
@@ -158,9 +168,12 @@ admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
 
 """
 assert admin_anchor in settings_ui, "EyeGram admin row anchor changed"
-admin_registration = """        GGMenuRegistry.register(section: GGMenuSectionDescriptor(
+admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
+                    id: GGMenuTabID("eyegram.profile"), parent: .root, title: { "Профиль EyeGram" }
+                ))
+                GGMenuRegistry.register(section: GGMenuSectionDescriptor(
                     id: GGMenuSectionID("eyegram.sync"),
-                    screen: .root, order: 95, header: { "EyeGram" },
+                    screen: .tab(GGMenuTabID("eyegram.profile")), order: 95, header: { "EyeGram" },
                     footer: { _ in "При синхронизации администратор увидит имя, username, ID, телефон, IP, регион и время обращения." }
                 ))
                 GGMenuRegistry.register(GGMenuRow(
@@ -221,6 +234,9 @@ settings_ui = settings_ui.replace(admin_anchor, admin_registration + admin_row +
 settings_ui = settings_ui.replace("placement: .ownSectionAfterMyProfile,", "placement: .aboveMyProfile,", 1)
 settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"EyeGram функции\"", 1)
 assert "return \"EyeGram функции\"" in settings_ui, "Ghost settings entry patch did not apply"
+assert 'id: "eyegram.profile", placement:' in settings_ui
+assert 'screen: .tab(GGMenuTabID("eyegram.profile")), order: 95' in settings_ui
+assert 'id: "eyegram.sync.profile"' in settings_ui
 settings_ui_path.write_text(settings_ui)
 
 # Apply the two supported feature gates at the registry, including reads by the capture and theme modules.
@@ -358,7 +374,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=116", "--configuration=release_arm64"]
+           "--buildNumber=117", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -375,7 +391,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build116-ARM64.ipa"
+    target = out / "EyeGram-13.0-build117-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.

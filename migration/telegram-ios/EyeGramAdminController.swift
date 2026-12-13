@@ -29,7 +29,7 @@ final class EyeGramAdminAPI {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-116", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-117", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
         if let token = bearer { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         let activeSession = session
@@ -71,7 +71,15 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
                   let profile = policy["user"] as? [String: Any], let id = profile["id"] as? Int else {
                 done("Сервер не подтвердил регистрацию."); return
             }
-            guard link else { done("Сервер подтвердил регистрацию устройства №" + String(id)); return }
+            guard link else {
+                let received = (profile["phone"] as? String) ?? (profile["reported_phone"] as? String) ?? ""
+                guard !phone.isEmpty, received == "+" + phone else {
+                    done("Сервер не подтвердил номер телефона. Перезапустите EyeGram и повторите синхронизацию.")
+                    return
+                }
+                done("Телефон сохранён в карточке №" + String(id) + ". Передайте администратору номер карточки.")
+                return
+            }
             EyeGramAdminAPI.shared.request("api/admin/link-installation", method: "POST", body: ["installation_token":token]) { reply in
                 switch reply {
                 case let .failure(error): done("Ошибка привязки — " + error.localizedDescription)
@@ -307,11 +315,18 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func rolePassword(_ role: String) {
+        let phone = (user["phone"] as? String) ?? (user["reported_phone"] as? String) ?? ""
+        guard !phone.isEmpty else {
+            showError("У этой записи нет телефона. Пользователю нужно открыть Настройки → Профиль EyeGram → Синхронизация профиля в сборке 117 или новее. Затем обновите список и выберите запись с его номером.")
+            return
+        }
         let alert = UIAlertController(title: "Пароль нового администратора", message: "Минимум 10 символов", preferredStyle: .alert)
         alert.addTextField { $0.isSecureTextEntry = true; $0.placeholder = "Новый пароль" }
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
         alert.addAction(UIAlertAction(title: "Назначить", style: .default) { [weak self, weak alert] _ in
-            self?.update("role", value: role, body: ["role": role, "password": alert?.textFields?.first?.text ?? ""])
+            let password = alert?.textFields?.first?.text ?? ""
+            guard password.utf16.count >= 10 else { self?.showError("Пароль администратора должен содержать минимум 10 символов."); return }
+            self?.update("role", value: role, body: ["role": role, "password": password])
         })
         present(alert, animated: true)
     }
@@ -434,7 +449,7 @@ public final class EyeGramAccess: NSObject {
         let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
         defaults.set(device, forKey: key)
         defaults.set(token, forKey: key + ".token")
-        let info: [String: Any] = ["build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "116",
+        let info: [String: Any] = ["build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "117",
                                    "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]
         let finish: (Result<[String: Any], Error>) -> Void = { [weak self] result in
             guard let self = self, requestGeneration == self.generation else { return }
