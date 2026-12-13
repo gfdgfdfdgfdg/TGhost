@@ -388,3 +388,33 @@ test('web panel reads real flags, patches one value and reconciles against detai
   const ping=await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{}});
   assert.equal(ping.json.policy.blocked,true);
 });
+
+test('admin login throttles normalized phones across IPs, expires and clears after success',async()=>{
+  const env=setup();
+  const login=(password,i)=>call(env,'/api/admin/login',{method:'POST',body:{phone:i%2?env.ADMIN_PHONE:env.ADMIN_PHONE.replace('+1','+1 '),password},headers:{'CF-Connecting-IP':'192.0.2.'+i}});
+  const batch=await Promise.all(Array.from({length:6},(_,i)=>login('wrong',i+1)));
+  assert.equal(batch.filter(x=>x.status===401).length,5);
+  assert.equal(batch.filter(x=>x.status===429).length,1);
+  const locked=await login(env.password,9);
+  assert.equal(locked.status,429);
+  assert.ok(locked.json.retry_after>0 && locked.json.retry_after<=300);
+  env.DB.sql.exec('UPDATE admin_login_limits SET expires=0');
+  assert.equal((await login(env.password,10)).status,200);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM admin_login_limits').get().n,1);
+});
+test('device throttle isolates installations and never persists plaintext',async()=>{
+  const env=setup(),d=await enroll(env),other=await enroll(env);
+  const login=installation_token=>call(env,'/api/admin/login',{method:'POST',body:{installation_token,password:'wrong'}});
+  await Promise.all(Array.from({length:5},()=>login(d.key)));
+  assert.equal((await login(d.key)).status,429);
+  assert.equal((await login(other.key)).status,401);
+  assert.ok(env.DB.sql.prepare('SELECT bucket FROM admin_login_limits').all().every(x=>x.bucket!==d.key && x.bucket!==other.key));
+});
+test('IP ceiling survives account rotation and reports Retry-After',async()=>{
+  const env=setup();
+  const request=i=>worker.fetch(new Request('https://control.test/api/admin/login',{method:'POST',headers:{'CF-Connecting-IP':'192.0.2.42'},body:JSON.stringify({phone:'+15550000'+String(100+i)})}),env);
+  for(let i=0;i<30;i++) assert.equal((await request(i)).status,401);
+  const response=await request(30);
+  assert.equal(response.status,429);
+  assert.equal(Number(response.headers.get('Retry-After')),(await response.json()).retry_after);
+});

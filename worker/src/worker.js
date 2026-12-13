@@ -77,14 +77,40 @@ function ownsPanel(user,env) {
   return Boolean(owner && user?.phone_e164 === owner && user.role === 'admin');
 }
 
+// One fixed window per credential, plus a separate ceiling per Cloudflare source.
+async function reserveLogin(env, scope, value, limit) {
+  const now = Math.floor(Date.now()/1000);
+  const key = await sha256(scope + ':' + value);
+  const row = await env.DB.prepare(`INSERT INTO admin_login_limits(bucket,attempts,expires) VALUES(?,1,?)
+    ON CONFLICT(bucket) DO UPDATE SET
+      attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
+      expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END
+    WHERE expires<=? OR attempts<?
+    RETURNING expires`).bind(key,now+300,now,now,now,limit).first();
+  if (row) return {key,expires:row.expires};
+  const current = await env.DB.prepare('SELECT expires FROM admin_login_limits WHERE bucket=?').bind(key).first();
+  const retry = Math.max(1,(current?.expires || now+1)-now);
+  return json({error:'too_many_attempts',retry_after:retry},429,{'Retry-After':String(retry)});
+}
+
 async function adminLogin(request, env) {
   await ensureRuntimeSchema(env);
   const body = await readJson(request);
+  await env.DB.prepare("DELETE FROM admin_login_limits WHERE bucket IN (SELECT bucket FROM admin_login_limits WHERE expires<=unixepoch() LIMIT 64)").run();
+  const source = request.headers.get('CF-Connecting-IP');
+  if (source) {
+    const ip = await reserveLogin(env,'ip',source,30);
+    if (ip instanceof Response) return ip;
+  }
   const phone = normalizePhone(body.phone);
   const deviceLogin = body.installation_token !== undefined;
   const isOwner = !deviceLogin && Boolean(phone && phone === normalizePhone(env.ADMIN_PHONE));
   if (typeof body.password !== 'string' || !body.password || body.password.length > 256)
     return json({error:'invalid_credentials'},401);
+  if (deviceLogin ? typeof body.installation_token !== 'string' || !/^[0-9a-f]{64}$/i.test(body.installation_token) : !phone)
+    return json({error:'invalid_credentials'},401);
+  const slot = await reserveLogin(env,deviceLogin?'device':'phone',deviceLogin?body.installation_token:phone,5);
+  if (slot instanceof Response) return slot;
   let user = null;
   if (deviceLogin) {
     const secret = body.installation_token;
@@ -109,6 +135,7 @@ async function adminLogin(request, env) {
     return json({ error: 'invalid_credentials' }, 401);
   }
   const token = randomToken();
+  await env.DB.prepare('DELETE FROM admin_login_limits WHERE bucket=? AND expires=?').bind(slot.key,slot.expires).run();
   await createSession(env, user.id, token, 'admin', request);
   return json({ token, user: publicUser(user), is_owner: isOwner }, 200, {
     'Set-Cookie': cookie('eyegram_admin', token, Number(env.SESSION_TTL_SECONDS || 43200))
@@ -362,6 +389,8 @@ const schemaPromises = new WeakMap();
 async function ensureRuntimeSchema(env) {
   if (schemaPromises.has(env.DB)) return schemaPromises.get(env.DB);
   const promise = (async () => {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS admin_login_limits(bucket TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL)').run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS login_expiry ON admin_login_limits(expires)').run();
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS telegram_receipts(signature TEXT PRIMARY KEY, expires INTEGER NOT NULL)').run();
     const result = await env.DB.prepare('PRAGMA table_info(users)').all();
     const existing = new Set(result.results.map(x=>x.name));
@@ -515,6 +544,7 @@ function clearPanel(){
 async function api(path,method='GET',body){
   const r=await fetch('/api/admin/'+path,{method,cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(r.status===401) clearPanel();
+  if(r.status===429) throw Error('Слишком много попыток. Повторите через '+r.headers.get('Retry-After')+' с.');
   if(!r.ok) throw Error(r.status===401?'Проверьте доступ и войдите снова':'Ошибка сервера '+r.status);
   return r.json();
 }

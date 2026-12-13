@@ -1,6 +1,59 @@
 import Foundation
 import UIKit
 import GGCore
+import Security
+
+private enum EyeGramInstallation {
+    private static let lock = NSLock()
+    private static func valid(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+    }
+
+    // Preserve both UUID and the original case of the legacy token. Never rotate on read errors.
+    static func read(_ key: String, create: Bool) -> (id: String, token: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        let defaults = UserDefaults.standard
+        let oldKey = key + ".token"
+        let old = defaults.string(forKey: oldKey)
+        let saved = defaults.string(forKey: key)
+        guard saved != nil || (create && old == nil) else { return nil }
+        let id = saved ?? UUID().uuidString
+        guard UUID(uuidString: id) != nil else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "EyeGram.Installation.v1",
+            kSecAttrAccount as String: key + "." + id,
+            kSecAttrSynchronizable as String: false
+        ]
+        func lookup() -> (OSStatus, String?) {
+            var request = query
+            request[kSecReturnData as String] = true
+            request[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(request as CFDictionary, &result)
+            guard let data = result as? Data else { return (status, nil) }
+            return (status, String(data: data, encoding: .utf8))
+        }
+        var (status, value) = lookup()
+        if status == errSecItemNotFound {
+            guard saved == nil || old != nil else { return nil }
+            let candidate = old ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+            guard valid(candidate) else { return nil }
+            var item = query
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecValueData as String] = Data(candidate.utf8)
+            let inserted = SecItemAdd(item as CFDictionary, nil)
+            guard inserted == errSecSuccess || inserted == errSecDuplicateItem else { return nil }
+            (status, value) = lookup()
+            guard value == candidate else { return nil }
+        }
+        guard status == errSecSuccess, let token = value, valid(token), old == nil || old == token else { return nil }
+        if saved == nil { defaults.set(id, forKey: key) }
+        if old != nil { defaults.removeObject(forKey: oldKey) }
+        return (id, token)
+    }
+}
 
 private let eyeGramAdminBaseURL = URL(string: "https://eyegram-control.fun-pay-traikmen.workers.dev")!
 private let eyeGramFeatures = [
@@ -43,7 +96,12 @@ final class EyeGramAdminAPI {
                     let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { result = .success(json) }
             else {
                 var message = "network_error"
-                if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { message = json["error"] as? String ?? message }
+                if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    message = json["error"] as? String ?? message
+                    if let seconds = json["retry_after"] as? Int, message == "too_many_attempts" {
+                        message = "Слишком много попыток. Повторите вход через " + String(seconds) + " с."
+                    }
+                }
                 result = .failure(NSError(domain: "EyeGramAdmin", code: (response as? HTTPURLResponse)?.statusCode ?? -1, userInfo: [NSLocalizedDescriptionKey: message]))
             }
             let reply = result
@@ -61,10 +119,11 @@ final class EyeGramAdminAPI {
 func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name: String, link: Bool, done: @escaping (String) -> Void) {
     let defaults = UserDefaults.standard
     let key = "EyeGram.Installation." + telegramId
-    let installation = defaults.string(forKey: key) ?? UUID().uuidString
-    defaults.set(installation, forKey: key)
-    let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
-    defaults.set(token, forKey: key + ".token")
+    guard let credential = EyeGramInstallation.read(key, create: true) else {
+        done("Не удалось открыть связку ключей. Разблокируйте устройство и повторите попытку.")
+        return
+    }
+    let installation = credential.id, token = credential.token
     var payload: [String: Any] = [
         "phone": phone.isEmpty ? "" : "+" + phone, "telegram_id": telegramId, "display_name": name,
         "username": username ?? "", "installation_id": installation, "installation_token": token,
@@ -183,8 +242,8 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
             if let phone = panel.ownerPhone, !phone.isEmpty {
                 body["phone"] = "+" + phone
             } else {
-                let key = "EyeGram.Installation." + panel.accountId + ".token"
-                guard !panel.accountId.isEmpty, let token = UserDefaults.standard.string(forKey: key), token.count == 64 else {
+                let key = "EyeGram.Installation." + panel.accountId
+                guard !panel.accountId.isEmpty, let token = EyeGramInstallation.read(key, create: false)?.token else {
                     panel.showError("Регистрация устройства не завершена. Откройте EyeGram повторно.")
                     return
                 }
@@ -560,10 +619,12 @@ public final class EyeGramAccess: NSObject {
         let requestGeneration = generation
         let defaults = UserDefaults.standard
         let key = "EyeGram.Installation." + id
-        let device = defaults.string(forKey: key) ?? UUID().uuidString
-        let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
-        defaults.set(device, forKey: key)
-        defaults.set(token, forKey: key + ".token")
+        guard let credential = EyeGramInstallation.read(key, create: true) else {
+            busy = false
+            if ProcessInfo.processInfo.systemUptime >= validUntil { show("Связка ключей недоступна. Разблокируйте устройство и повторите попытку.") }
+            return
+        }
+        let device = credential.id, token = credential.token
         let info: [String: Any] = ["build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "117",
                                    "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]
         let finish: (Result<[String: Any], Error>) -> Void = { [weak self] result in
