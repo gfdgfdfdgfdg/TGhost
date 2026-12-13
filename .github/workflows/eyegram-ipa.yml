@@ -75,13 +75,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build114-ARM64.ipa -out EyeGram114.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram114.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build115-ARM64.ipa -out EyeGram115.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram115.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram114-encrypted
+          name: EyeGram115-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram114.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram115.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7

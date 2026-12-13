@@ -2,7 +2,7 @@ name: EyeGram sync checks
 on:
   push:
     branches: [eyegram/ipa-admin-a97ef1]
-    paths: ['worker/**', '.github/workflows/eyegram-sync-check.yml']
+    paths: ['migration/telegram-ios/**', 'worker/**', '.github/workflows/eyegram-sync-check.yml']
 permissions:
   contents: read
 jobs:

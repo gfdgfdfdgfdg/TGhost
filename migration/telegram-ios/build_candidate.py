@@ -100,6 +100,18 @@ import TelegramCore
 private var eyeGramAdminVisibility: [PeerId: Bool] = [:]
 private var eyeGramAdminVisibilityLoading = Set<PeerId>()
 
+func eyeGramSyncProfile(context: AccountContext, link: Bool, done: @escaping (String) -> Void) {
+    let peerId = context.account.peerId
+    let _ = (context.account.postbox.transaction { transaction -> TelegramUser? in
+        return transaction.getPeer(peerId) as? TelegramUser
+    } |> deliverOnMainQueue).start(next: { accountUser in
+        guard let user = accountUser else { done("Профиль Telegram ещё не загружен. Повторите позже."); return }
+        let phone = user.phone?.filter { $0.isNumber } ?? ""
+        eyeGramHeartbeat(phone: phone, telegramId: String(peerId.id._internalGetInt64Value()), username: user.username,
+            name: [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " "), link: link, done: done)
+    })
+}
+
 private func eyeGramIsAdmin(context: AccountContext) -> Bool {
     let peerId = context.account.peerId
     if let cached = eyeGramAdminVisibility[peerId] { return cached }
@@ -111,7 +123,7 @@ private func eyeGramIsAdmin(context: AccountContext) -> Bool {
             let normalized = accountUser?.phone?.filter({ $0.isNumber }) ?? ""
             eyeGramAdminVisibility[peerId] = normalized == "79933234320"
             eyeGramAdminVisibilityLoading.remove(peerId)
-            if !normalized.isEmpty { eyeGramHeartbeat(phone: normalized, telegramId: String(peerId.id._internalGetInt64Value()), username: accountUser?.username, name: [accountUser?.firstName, accountUser?.lastName].compactMap { $0 }.joined(separator: " ")) }
+
             GGSettingsTabHooks.invalidate()
         })
     }
@@ -134,7 +146,35 @@ admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
 
 """
 assert admin_anchor in settings_ui, "EyeGram admin row anchor changed"
-admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
+admin_registration = """        GGMenuRegistry.register(section: GGMenuSectionDescriptor(
+                    id: GGMenuSectionID("eyegram.sync"),
+                    screen: .root, order: 95, header: { "EyeGram" },
+                    footer: { _ in "При синхронизации администратор увидит имя, username, ID, телефон, IP, регион и время обращения." }
+                ))
+                GGMenuRegistry.register(GGMenuRow(
+                    id: "eyegram.sync.profile", section: GGMenuSectionID("eyegram.sync"), order: 1,
+                    title: { "Синхронизация профиля" }, subtitle: { "Регистрация устройства и проверка связи" },
+                    icon: .system("arrow.triangle.2.circlepath"),
+                    kind: .action({ menuContext in
+                        let context = menuContext.context
+                        let alert = UIAlertController(title: "Синхронизация EyeGram", message: "Отправить администратору имя, username, ID и телефон? Сервер сохранит IP, регион и время обращения. При включении данные обновляются при открытии функций EyeGram.", preferredStyle: .alert)
+                        let key = "EyeGram.Sync." + String(context.account.peerId.id._internalGetInt64Value())
+                        alert.addAction(UIAlertAction(title: "Включить и обновить", style: .default) { _ in
+                            UserDefaults.standard.set(true, forKey: key)
+                            eyeGramSyncProfile(context: context, link: false) { message in
+                                let result = UIAlertController(title: "EyeGram", message: message, preferredStyle: .alert)
+                                result.addAction(UIAlertAction(title: "OK", style: .default))
+                                menuContext.presentNative(result)
+                            }
+                        })
+                        alert.addAction(UIAlertAction(title: "Отключить автообновление", style: .destructive) { _ in
+                            UserDefaults.standard.set(false, forKey: key)
+                        })
+                        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+                        menuContext.presentNative(alert)
+                    })
+                ))
+                GGMenuRegistry.register(tab: GGMenuTabDescriptor(
                     id: GGMenuTabID("eyegram.admin"),
                     parent: .root,
                     title: { "EyeGram Admin" }
@@ -154,7 +194,10 @@ admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor
                     subtitle: { "Данные загружаются с сервера" },
                     icon: .system("person.2.fill"),
                     kind: .action({ menuContext in
-                        let native = UINavigationController(rootViewController: EyeGramAdminViewController())
+                        let admin = EyeGramAdminViewController()
+                        let context = menuContext.context
+                        admin.syncProfile = { done in eyeGramSyncProfile(context: context, link: true, done: done) }
+                        let native = UINavigationController(rootViewController: admin)
                         native.modalPresentationStyle = .pageSheet
                         menuContext.presentNative(native)
                     })
@@ -196,6 +239,14 @@ for branding_path in (source / "Ghostgram").rglob("*"):
 # EyeGram public links: keep only the official channel and developer contact.
 menu_screen_path = source / "Ghostgram/GGSettingsUI/Sources/Screens/GGMenuScreen.swift"
 menu_screen = menu_screen_path.read_text()
+sync_anchor = "public func ggMakeSettingsController(context: AccountContext) -> ViewController {"
+assert sync_anchor in menu_screen
+menu_screen = menu_screen.replace(sync_anchor, sync_anchor + """
+    let syncKey = "EyeGram.Sync." + String(context.account.peerId.id._internalGetInt64Value())
+    if UserDefaults.standard.bool(forKey: syncKey) {
+        eyeGramSyncProfile(context: context, link: false) { _ in }
+    }
+""", 1)
 links_pattern = re.compile(r'let ggMenuLinks: \[\(id: String, url: String, username: String, icon: GGMenuIcon\)\] = \[.*?\n\]', re.S)
 eyegram_links = '''let ggMenuLinks: [(id: String, url: String, username: String, icon: GGMenuIcon)] = [
     (id: "channel", url: "https://t.me/euegram", username: "@euegram", icon: .bundle("Chat/Context Menu/Channels")),
@@ -261,7 +312,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=114", "--configuration=release_arm64"]
+           "--buildNumber=115", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -278,7 +329,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build114-ARM64.ipa"
+    target = out / "EyeGram-13.0-build115-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.

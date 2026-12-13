@@ -23,7 +23,7 @@ final class EyeGramAdminAPI {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-114", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-115", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
         URLSession.shared.dataTask(with: request) { data, response, error in
             var result: Result<[String: Any], Error>
@@ -40,7 +40,7 @@ final class EyeGramAdminAPI {
     }
 }
 
-func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name: String) {
+func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name: String, link: Bool, done: @escaping (String) -> Void) {
     let defaults = UserDefaults.standard
     let key = "EyeGram.Installation." + telegramId
     let installation = defaults.string(forKey: key) ?? UUID().uuidString
@@ -48,22 +48,34 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
     let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
     defaults.set(token, forKey: key + ".token")
     let payload: [String: Any] = [
-        "phone": "+" + phone, "telegram_id": telegramId, "display_name": name,
+        "phone": phone.isEmpty ? "" : "+" + phone, "telegram_id": telegramId, "display_name": name,
         "username": username ?? "", "installation_id": installation, "installation_token": token,
         "platform": "ios", "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
         "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
     ]
     EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: payload) { result in
-        if case let .failure(error) = result, (error as NSError).code == 404 {
-            var legacy = payload
-            legacy.removeValue(forKey: "installation_token")
-            EyeGramAdminAPI.shared.request("api/v1/heartbeat", method: "POST", body: legacy) { _ in }
+        switch result {
+        case let .failure(error):
+            done((error as NSError).code == 404 ? "На сервере нет API v2. Регистрация не выполнена." : "Ошибка регистрации — " + error.localizedDescription)
+        case let .success(json):
+            guard json["ok"] as? Bool == true, let policy = json["policy"] as? [String: Any],
+                  let profile = policy["user"] as? [String: Any], let id = profile["id"] as? Int else {
+                done("Сервер не подтвердил регистрацию."); return
+            }
+            guard link else { done("Сервер подтвердил регистрацию устройства №" + String(id)); return }
+            EyeGramAdminAPI.shared.request("api/admin/link-installation", method: "POST", body: ["installation_token":token]) { reply in
+                switch reply {
+                case let .failure(error): done("Ошибка привязки — " + error.localizedDescription)
+                case let .success(data): done(data["ok"] as? Bool == true ? "Профиль привязан" : "Привязка не подтверждена")
+                }
+            }
         }
     }
 }
 
 final class EyeGramAdminViewController: UITableViewController, UISearchResultsUpdating {
     private var users: [[String: Any]] = []
+    var syncProfile: ((@escaping (String) -> Void) -> Void)?
     private var generation = 0
     private var rights = Set<String>()
     private var sorted = false
@@ -86,6 +98,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         navigationItem.searchController = search
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh))
         navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(image: UIImage(systemName: "person.crop.circle.badge.plus"), style: .plain, target: self, action: #selector(linkProfile)),
             UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh)),
             UIBarButtonItem(image: UIImage(systemName: "arrow.up.arrow.down"), style: .plain, target: self, action: #selector(sortList))
         ]
@@ -118,6 +131,18 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     }
 
     @objc private func closePanel() { dismiss(animated: true) }
+    @objc private func linkProfile() {
+        let alert = UIAlertController(title: "Привязать мой профиль?", message: "Ваша карточка администратора получит имя, username, ID, телефон, IP, геоданные и время обращения.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Привязать", style: .default) { [weak self] _ in
+            self?.syncProfile? { [weak self] message in
+                self?.loadUsers()
+                self?.showError(message)
+            }
+        })
+        present(alert, animated: true)
+    }
+
     @objc private func sortList() { sorted.toggle(); loadUsers() }
     @objc private func refresh() { loadUsers() }
     func updateSearchResults(for searchController: UISearchController) {
@@ -206,7 +231,7 @@ final class EyeGramUserAdminController: UITableViewController {
             let fields = [
                 ("Username", user["username"] as? String ?? "Нет данных"),
                 ("Телефон", user["phone"] as? String ?? user["reported_phone"] as? String ?? "—"),
-                ("Данные клиента", user["reported_telegram_id"] as? String ?? "—"),
+                ("ID со слов клиента", user["reported_telegram_id"] as? String ?? "—"),
                 ("Первый вход", user["created_at"] as? String ?? "—"),
                 ("Оператор", user["network_name"] as? String ?? "—"),
                 ("Telegram ID", user["telegram_id"] as? String ?? "—"),
