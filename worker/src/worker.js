@@ -35,8 +35,10 @@ async function route(request, env) {
       const installed = await env.DB.prepare('SELECT * FROM installations WHERE token_hash=?').bind(await sha256(body.installation_token)).first();
       if (!installed) return json({error:'installation_not_found'},404);
       const deviceUser = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(installed.user_id).first();
-      if (normalizePhone(deviceUser.reported_phone || deviceUser.phone_e164) !== actor.phone_e164) return json({error:'account_mismatch'},403);
+      if (!deviceUser) return json({error:'installation_not_found'},404);
       if (deviceUser.id === actor.id) return json({ok:true});
+      if (!ownsPanel(actor,env) || normalizePhone(deviceUser.reported_phone || deviceUser.phone_e164) !== actor.phone_e164)
+        return json({error:'account_mismatch'},403);
       if (deviceUser.role !== 'user' || deviceUser.telegram_id || deviceUser.status !== 'active')
         return json({error:'link_not_allowed'},403);
       await env.DB.batch([
@@ -168,7 +170,7 @@ async function listUsers(url, env) {
       users.push(item);
     }
   }
-  return json({ users, limit: 200, truncated, supported_features: [...supportedFeatures] });
+  return json({ users, limit: 200, truncated, device_admin_login:true, supported_features: [...supportedFeatures] });
 }
 
 function mutationError(actor, target, env, permission) {

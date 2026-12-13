@@ -90,6 +90,7 @@ app_delegate = "import GGSettingsUI\n" + app_delegate.replace(access_anchor, acc
             let eyeGramAccountId = context.map { String($0.context.account.peerId.id._internalGetInt64Value()) }
             DispatchQueue.main.async { [weak self] in
                 EyeGramAccess.shared.activate(eyeGramAccountId, window: self?.window)
+                if let active = context?.context { eyeGramRefreshConsentedProfile(active) }
             }
 """)
 app_delegate_path.write_text(app_delegate)
@@ -110,13 +111,33 @@ private var eyeGramPhones: [PeerId: String] = [:]
 func eyeGramRefreshMenu() { GGSettingsTabHooks.invalidate() }
 private var eyeGramAdminVisibilityLoading = Set<PeerId>()
 
-func eyeGramSyncProfile(context: AccountContext, link: Bool, done: @escaping (String) -> Void) {
+@MainActor public func eyeGramRefreshConsentedProfile(_ context: AccountContext) {
+    let id = String(context.account.peerId.id._internalGetInt64Value())
+    if UserDefaults.standard.bool(forKey: "EyeGram.Sync." + id) {
+        eyeGramSyncProfile(context: context, link: false) { _ in }
+    }
+}
+
+@MainActor func eyeGramSyncProfile(context: AccountContext, link: Bool, attempt: Int = 0, done: @escaping (String) -> Void) {
     let peerId = context.account.peerId
     let _ = (context.account.postbox.transaction { transaction -> TelegramUser? in
         return transaction.getPeer(peerId) as? TelegramUser
     } |> deliverOnMainQueue).start(next: { accountUser in
-        guard let user = accountUser else { done("Профиль Telegram ещё не загружен. Повторите позже."); return }
-        let phone = user.phone?.filter { $0.isNumber } ?? ""
+        let id = String(peerId.id._internalGetInt64Value())
+        guard EyeGramAccess.shared.isCurrent(id) else { return }
+        guard link || UserDefaults.standard.bool(forKey: "EyeGram.Sync." + id) else { return }
+        let phone = accountUser?.phone?.filter { $0.isNumber } ?? ""
+        if (accountUser == nil || phone.isEmpty) && attempt < 2 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                eyeGramSyncProfile(context: context, link: link, attempt: attempt + 1, done: done)
+            }
+            return
+        }
+        guard let user = accountUser else {
+            if !link { eyeGramHeartbeat(phone: "", telegramId: id, username: nil, name: "", link: false, done: done) }
+            else { done("Профиль Telegram ещё не загружен.") }
+            return
+        }
         eyeGramHeartbeat(phone: phone, telegramId: String(peerId.id._internalGetInt64Value()), username: user.username,
             name: [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " "), link: link, done: done)
     })
@@ -182,15 +203,18 @@ admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor
                     icon: .system("arrow.triangle.2.circlepath"),
                     kind: .action({ menuContext in
                         let context = menuContext.context
-                        let alert = UIAlertController(title: "Синхронизация EyeGram", message: "Отправить администратору имя, username, ID и телефон? Сервер сохранит IP, регион и время обращения. При включении данные обновляются при открытии функций EyeGram.", preferredStyle: .alert)
+                        let id = String(context.account.peerId.id._internalGetInt64Value())
+                        let receipt = UserDefaults.standard.integer(forKey: "EyeGram.Installation." + id + ".receipt")
+                        let title = receipt > 0 ? "Карточка EyeGram №" + String(receipt) : "Регистрация ещё не подтверждена"
+                        let alert = UIAlertController(title: title, message: "Отправить администратору имя, username, ID и телефон? Сервер сохранит IP, регион и время обращения. После согласия данные обновляются при входе и открытии функций. Для назначения роли телефон не нужен.", preferredStyle: .alert)
                         let key = "EyeGram.Sync." + String(context.account.peerId.id._internalGetInt64Value())
                         alert.addAction(UIAlertAction(title: "Включить и обновить", style: .default) { _ in
                             UserDefaults.standard.set(true, forKey: key)
-                            eyeGramSyncProfile(context: context, link: false) { message in
+                            DispatchQueue.main.async { eyeGramSyncProfile(context: context, link: false) { message in
                                 let result = UIAlertController(title: "EyeGram", message: message, preferredStyle: .alert)
                                 result.addAction(UIAlertAction(title: "OK", style: .default))
                                 menuContext.presentNative(result)
-                            }
+                            } }
                         })
                         alert.addAction(UIAlertAction(title: "Отключить автообновление", style: .destructive) { _ in
                             UserDefaults.standard.set(false, forKey: key)
@@ -221,8 +245,10 @@ admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor
                     kind: .action({ menuContext in
                         let admin = EyeGramAdminViewController()
                         let context = menuContext.context
-                        admin.accountPhone = eyeGramPhones[context.account.peerId] ?? ""
-                        admin.syncProfile = { done in eyeGramSyncProfile(context: context, link: true, done: done) }
+                        let peer = context.account.peerId
+                        admin.accountId = String(peer.id._internalGetInt64Value())
+                        admin.ownerPhone = eyeGramAdminVisibility[peer] == true ? eyeGramPhones[peer] : nil
+                        admin.syncProfile = { done in DispatchQueue.main.async { eyeGramSyncProfile(context: context, link: true, done: done) } }
                         let native = UINavigationController(rootViewController: admin)
                         native.modalPresentationStyle = .pageSheet
                         menuContext.presentNative(native)
@@ -304,10 +330,7 @@ menu_screen = menu_screen_path.read_text()
 sync_anchor = "public func ggMakeSettingsController(context: AccountContext) -> ViewController {"
 assert sync_anchor in menu_screen
 menu_screen = menu_screen.replace(sync_anchor, sync_anchor + """
-    let syncKey = "EyeGram.Sync." + String(context.account.peerId.id._internalGetInt64Value())
-    if UserDefaults.standard.bool(forKey: syncKey) {
-        eyeGramSyncProfile(context: context, link: false) { _ in }
-    }
+    DispatchQueue.main.async { eyeGramRefreshConsentedProfile(context) }
 """, 1)
 links_pattern = re.compile(r'let ggMenuLinks: \[\(id: String, url: String, username: String, icon: GGMenuIcon\)\] = \[.*?\n\]', re.S)
 eyegram_links = '''let ggMenuLinks: [(id: String, url: String, username: String, icon: GGMenuIcon)] = [

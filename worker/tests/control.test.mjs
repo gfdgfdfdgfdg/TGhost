@@ -235,3 +235,38 @@ test('a second installation ID cannot reuse a token or leave an orphan',async()=
   assert.equal(result.status,409);
   assert.equal(env.DB.sql.prepare('SELECT count(*) AS n FROM users').get().n,1);
 });
+
+test('missing phones do not allow an administrator to attach a different anonymous installation',async()=>{
+  const env=setup(),ownerToken=await owner(env),a=await enroll(env,{phone:''}),b=await enroll(env,{phone:''});
+  const password=randomBytes(16).toString('hex');
+  const promote=await call(env,'/api/admin/users/'+a.user.id+'/role',{method:'PATCH',token:ownerToken,body:{role:'admin',password}});
+  assert.equal(promote.status,200);
+  const {json:{token}}=await call(env,'/api/admin/login',{method:'POST',body:{installation_token:a.key,password}});
+  const link=installation_token=>call(env,'/api/admin/link-installation',{method:'POST',body:{installation_token},token});
+  assert.equal((await link(a.key)).status,200);
+  assert.equal((await link(b.key)).status,403);
+  const heartbeat=await call(env,'/api/v2/heartbeat',{method:'POST',token:b.key,body:{}});
+  assert.equal(heartbeat.json.policy.user.role,'user');
+  delete env.ADMIN_PHONE;
+  assert.equal((await call(env,'/api/admin/me',{token})).json.is_owner,false);
+  assert.equal((await call(env,'/api/admin/users/'+b.user.id+'/role',{method:'PATCH',token,body:{role:'admin',password}})).status,403);
+});
+test('role grant requires a reachable account and does not silently grant rights to duplicate installations',async()=>{
+  const env=setup(),token=await owner(env),a=await enroll(env),b=await enroll(env);
+  const password=randomBytes(16).toString('hex');
+  const promote=id=>call(env,'/api/admin/users/'+id+'/role',{method:'PATCH',token,body:{role:'admin',password}});
+  const orphan=env.DB.sql.prepare("INSERT INTO users(display_name) VALUES('legacy')").run().lastInsertRowid;
+  assert.equal((await promote(orphan)).json.error,'installation_required');
+  assert.equal((await promote(a.user.id)).status,200);
+  assert.equal((await call(env,'/api/admin/login',{method:'POST',body:{installation_token:b.key,password}})).status,401);
+  assert.equal((await call(env,'/api/admin/login',{method:'POST',body:{installation_token:a.key,password}})).status,200);
+});
+test('profile changes and missing profile fields never erase bans',async()=>{
+  const env=setup(),token=await owner(env),a=await enroll(env,{phone:'',telegram_id:''});
+  await call(env,'/api/admin/users/'+a.user.id+'/status',{method:'PATCH',token,body:{status:'banned'}});
+  const r=await call(env,'/api/v2/installations',{method:'POST',body:{...a.body,telegram_id:'654321',phone:'+15555555555'}});
+  assert.equal(r.json.policy.blocked,true);
+  assert.equal(r.json.policy.user.id,a.user.id);
+  assert.equal(r.json.policy.user.reported_telegram_id,'654321');
+  assert.equal(r.json.policy.user.reported_phone,'+15555555555');
+});

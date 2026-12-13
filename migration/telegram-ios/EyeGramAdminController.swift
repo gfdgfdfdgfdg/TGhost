@@ -56,12 +56,13 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
     defaults.set(installation, forKey: key)
     let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
     defaults.set(token, forKey: key + ".token")
-    let payload: [String: Any] = [
+    var payload: [String: Any] = [
         "phone": phone.isEmpty ? "" : "+" + phone, "telegram_id": telegramId, "display_name": name,
         "username": username ?? "", "installation_id": installation, "installation_token": token,
         "platform": "ios", "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
         "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
     ]
+    if name.isEmpty && username == nil { payload.removeValue(forKey: "username") }
     EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: payload) { result in
         switch result {
         case let .failure(error):
@@ -71,13 +72,13 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
                   let profile = policy["user"] as? [String: Any], let id = profile["id"] as? Int else {
                 done("Сервер не подтвердил регистрацию."); return
             }
+            defaults.set(id, forKey: key + ".receipt")
             guard link else {
                 let received = (profile["phone"] as? String) ?? (profile["reported_phone"] as? String) ?? ""
-                guard !phone.isEmpty, received == "+" + phone else {
-                    done("Сервер не подтвердил номер телефона. Перезапустите EyeGram и повторите синхронизацию.")
-                    return
-                }
-                done("Телефон сохранён в карточке №" + String(id) + ". Передайте администратору номер карточки.")
+                let storedId = (profile["telegram_id"] as? String) ?? (profile["reported_telegram_id"] as? String)
+                let idText = storedId == telegramId ? "ID сохранён." : "ID не подтверждён сервером."
+                let phoneText = phone.isEmpty ? "Телефон пока недоступен." : (received == "+" + phone ? "Телефон сохранён." : "Телефон не подтверждён сервером.")
+                done("Карточка №" + String(id) + ". " + idText + " " + phoneText)
                 return
             }
             EyeGramAdminAPI.shared.request("api/admin/link-installation", method: "POST", body: ["installation_token":token]) { reply in
@@ -92,7 +93,8 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
 
 final class EyeGramAdminViewController: UITableViewController, UISearchResultsUpdating {
     private var users: [[String: Any]] = []
-    var accountPhone = ""
+    var ownerPhone: String?
+    var accountId = ""
     var syncProfile: ((@escaping (String) -> Void) -> Void)?
     private var generation = 0
     private var rights = Set<String>()
@@ -140,10 +142,26 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         alert.addTextField { $0.placeholder = "Пароль"; $0.isSecureTextEntry = true; $0.textContentType = .password }
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.dismiss(animated: true) })
         alert.addAction(UIAlertAction(title: "Войти", style: .default) { [weak self, weak alert] _ in
-            guard let phone = self?.accountPhone, !phone.isEmpty else { self?.showError("Номер Telegram ещё не загружен"); return }
+            guard let panel = self else { return }
             let password = alert?.textFields?.first?.text ?? ""
-            EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: ["phone": "+" + phone, "password": password]) { result in
-                if case .success = result { self?.loadUsers() } else { self?.login("Неверный пароль") }
+            var body: [String: Any] = ["password": password]
+            if let phone = panel.ownerPhone, !phone.isEmpty {
+                body["phone"] = "+" + phone
+            } else {
+                let key = "EyeGram.Installation." + panel.accountId + ".token"
+                guard !panel.accountId.isEmpty, let token = UserDefaults.standard.string(forKey: key), token.count == 64 else {
+                    panel.showError("Регистрация устройства не завершена. Откройте EyeGram повторно.")
+                    return
+                }
+                body["installation_token"] = token
+            }
+            EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: body) { result in
+                switch result {
+                case .success: panel.loadUsers()
+                case let .failure(error):
+                    if (error as NSError).code == 401 { panel.login("Проверьте пароль и права этого устройства.") }
+                    else { panel.showError(error.localizedDescription) }
+                }
             }
         })
         present(alert, animated: true)
@@ -210,7 +228,10 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         cell.textLabel?.text = (u["display_name"] as? String) ?? (u["username"] as? String).map { "@\($0)" } ?? (u["phone"] as? String) ?? "Пользователь"
         let location = [u["country"] as? String, u["city"] as? String].compactMap { $0 }.joined(separator: ", ")
         cell.detailTextLabel?.text = "\(u["last_ip"] as? String ?? "IP ещё не получен") • \(location.isEmpty ? "геолокация неизвестна" : location) • \(u["status"] as? String ?? "active")"
-        let meta = [u["username"] as? String, u["telegram_id"] as? String ?? u["reported_telegram_id"] as? String, u["role"] as? String, u["last_seen_at"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+        let number = "№" + String(u["id"] as? Int ?? 0)
+        let contact = (u["phone"] as? String) ?? (u["reported_phone"] as? String)
+        let parts: [String?] = [number, contact, u["username"] as? String, u["telegram_id"] as? String ?? u["reported_telegram_id"] as? String, u["role"] as? String, u["last_seen_at"] as? String]
+        let meta = parts.compactMap { $0 }.filter { !$0.isEmpty }
         cell.detailTextLabel?.text = meta.joined(separator: " · ") + "\n" + (cell.detailTextLabel?.text ?? "")
         cell.detailTextLabel?.numberOfLines = 0
         cell.backgroundColor = UIColor(white: 0.09, alpha: 1)
@@ -247,14 +268,17 @@ final class EyeGramUserAdminController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
+            let reported = user["reported_telegram_id"] as? String
+            let verified = user["telegram_id"] as? String
+            let number = (user["phone"] as? String) ?? (user["reported_phone"] as? String)
             let fields = [
                 ("Username", user["username"] as? String ?? "Нет данных"),
-                ("Телефон", user["phone"] as? String ?? user["reported_phone"] as? String ?? "—"),
-                ("ID со слов клиента", user["reported_telegram_id"] as? String ?? "—"),
+                ("Телефон", number ?? "Не передан"),
+                ("Карточка EyeGram", "№" + String(userId)),
                 ("Первый вход", user["created_at"] as? String ?? "—"),
                 ("Сборка EyeGram", user["app_build"] as? String ?? "Нет данных"),
                 ("Оператор", user["network_name"] as? String ?? "—"),
-                ("Telegram ID", user["telegram_id"] as? String ?? "—"),
+                (verified == nil ? "Telegram ID (из приложения)" : "Telegram ID", verified ?? reported ?? "Не передан"),
                 ("IP-адрес", user["last_ip"] as? String ?? "—"),
                 ("Страна / город", [user["country"], user["city"]].compactMap { $0 as? String }.joined(separator: ", ")),
                 ("Регион / сеть", [user["region"], user["colo"]].compactMap { $0 as? String }.joined(separator: " / ")),
@@ -315,17 +339,12 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func rolePassword(_ role: String) {
-        let phone = (user["phone"] as? String) ?? (user["reported_phone"] as? String) ?? ""
-        guard !phone.isEmpty else {
-            showError("У этой записи нет телефона. Пользователю нужно открыть Настройки → Профиль EyeGram → Синхронизация профиля в сборке 117 или новее. Затем обновите список и выберите запись с его номером.")
-            return
-        }
-        let alert = UIAlertController(title: "Пароль нового администратора", message: "Минимум 10 символов", preferredStyle: .alert)
+        let alert = UIAlertController(title: "Доступ к карточке №" + String(userId), message: "Сверьте номер карточки с пользователем. Для входа нужны это устройство и отдельный пароль от 10 до 256 символов.", preferredStyle: .alert)
         alert.addTextField { $0.isSecureTextEntry = true; $0.placeholder = "Новый пароль" }
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
         alert.addAction(UIAlertAction(title: "Назначить", style: .default) { [weak self, weak alert] _ in
             let password = alert?.textFields?.first?.text ?? ""
-            guard password.utf16.count >= 10 else { self?.showError("Пароль администратора должен содержать минимум 10 символов."); return }
+            guard password.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >= 10, password.utf16.count <= 256 else { self?.showError("Длина пароля от 10 до 256 символов."); return }
             self?.update("role", value: role, body: ["role": role, "password": password])
         })
         present(alert, animated: true)
@@ -373,7 +392,9 @@ final class EyeGramUserAdminController: UITableViewController {
                 }
                 if case let .failure(error) = result {
                     let messages = ["restore_access_first":"Сначала снимите блокировку, выберите «Активен» и разрешите доступ к приложению.",
-                                    "phone_or_password_required":"Нужны номер в профиле и пароль минимум из 10 символов.",
+                                    "phone_or_password_required":"Сервер ещё не поддерживает вход без телефона.",
+                                    "installation_required":"У этой записи нет привязанного устройства. Сверьте номер карточки с пользователем.",
+                                    "invalid_admin_password":"Укажите пароль от 10 до 256 символов.",
                                     "phone_already_assigned":"Номер уже принадлежит другой записи. Проверьте карточку.",
                                     "owner_required":"Изменять роли может только владелец."]
                     screen.showError(messages[error.localizedDescription] ?? error.localizedDescription)
@@ -406,6 +427,8 @@ public final class EyeGramAccess: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.willResignActiveNotification, object: nil)
     }
+
+    func isCurrent(_ account: String) -> Bool { !id.isEmpty && id == account }
 
     public func activate(_ account: String?, window: UIWindow?) {
         generation += 1
@@ -464,6 +487,7 @@ public final class EyeGramAccess: NSObject {
                 }
                 return
             }
+            if let receipt = user["id"] as? Int { defaults.set(receipt, forKey: key + ".receipt") }
             self.locked = !access || blocked || user["status"] as? String == "banned"
             self.validUntil = ProcessInfo.processInfo.systemUptime + 90
             let full = !self.locked && user["status"] as? String == "active"

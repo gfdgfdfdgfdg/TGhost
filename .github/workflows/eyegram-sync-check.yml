@@ -17,3 +17,22 @@ jobs:
         with:
           node-version: '24'
       - run: node --test worker/tests/*.test.mjs
+      - name: Parse Swift sources and menu injection without building any targets
+        working-directory: migration/telegram-ios
+        run: |
+          python3 - <<'PY'
+          import ast, pathlib, subprocess, tempfile
+          p=pathlib.Path
+          tree=ast.parse(p("build_candidate.py").read_text())
+          values=[n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)]
+          menu=next(v for v in values if 'func eyeGramSyncProfile(' in v)
+          rows=next(v for v in values if 'id: "eyegram.admin.users"' in v)
+          tabs=next(v for v in values if 'id: "eyegram.profile", placement:' in v)
+          assert 'screen: .tab(GGMenuTabID("eyegram.profile"))' in rows
+          assert 'admin.accountId =' in rows and 'admin.ownerPhone =' in rows
+          assert 'GGMenuTabID("eyegram.profile")' in tabs
+          with tempfile.TemporaryDirectory() as tmp:
+              path=p(tmp)/"Settings.swift"
+              path.write_text(menu+'\nfunc registerRows() {\n'+tabs+rows+'\n}\n')
+              subprocess.run(['swiftc','-frontend','-parse',str(path),'EyeGramAdminController.swift'],check=True)
+          PY
