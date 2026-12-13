@@ -246,6 +246,10 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         tableView.deselectRow(at: indexPath, animated: true)
         let detail = EyeGramUserAdminController(user: users[indexPath.row])
         detail.rights = rights
+        let selected = users[indexPath.row]
+        detail.canChangeStatus = selected["can_change_status"] as? Bool ?? false
+        detail.canChangeRole = selected["can_change_role"] as? Bool ?? false
+        detail.canChangeFeatures = selected["can_change_features"] as? Bool ?? false
         detail.onChanged = { [weak self] in self?.loadUsers() }
         navigationController?.pushViewController(detail, animated: true)
     }
@@ -254,6 +258,9 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 final class EyeGramUserAdminController: UITableViewController {
     private var user: [String: Any]
     var rights = Set<String>()
+    var canChangeStatus = false
+    var canChangeRole = false
+    var canChangeFeatures = false
     private var pending = false
     var onChanged: (() -> Void)?
     init(user: [String: Any]) { self.user = user; super.init(style: .insetGrouped); title = (user["display_name"] as? String) ?? "Пользователь" }
@@ -292,7 +299,11 @@ final class EyeGramUserAdminController: UITableViewController {
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
             let key = indexPath.section == 1 ? "status" : "role"
             cell.textLabel?.text = indexPath.section == 1 ? "Статус" : "Роль"
-            cell.detailTextLabel?.text = user[key] as? String; cell.accessoryType = .disclosureIndicator; return cell
+            let editable = indexPath.section == 1 ? canChangeStatus : canChangeRole
+            cell.detailTextLabel?.text = user[key] as? String
+            cell.accessoryType = editable ? .disclosureIndicator : .none
+            cell.selectionStyle = editable ? .default : .none
+            return cell
         }
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         let feature = eyeGramFeatures[indexPath.row]
@@ -304,7 +315,7 @@ final class EyeGramUserAdminController: UITableViewController {
         }
         let toggle = UISwitch()
         let status = user["status"] as? String
-        toggle.isEnabled = status != "banned" && (feature.0 == "app.access" || (status == "active" && (user["features"] as? [String: Any])?["app.access"] as? Bool == true))
+        toggle.isEnabled = canChangeFeatures && status != "banned" && (feature.0 == "app.access" || (status == "active" && (user["features"] as? [String: Any])?["app.access"] as? Bool == true))
         toggle.onTintColor = .systemPurple
         toggle.isOn = enabled
         toggle.accessibilityIdentifier = feature.0
@@ -314,8 +325,8 @@ final class EyeGramUserAdminController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 1 { chooseStatus() }
-        if indexPath.section == 2 { chooseRole() }
+        if indexPath.section == 1 && canChangeStatus { chooseStatus() }
+        if indexPath.section == 2 && canChangeRole { chooseRole() }
     }
 
     private func chooseStatus() {

@@ -270,3 +270,22 @@ test('profile changes and missing profile fields never erase bans',async()=>{
   assert.equal(r.json.policy.user.reported_telegram_id,'654321');
   assert.equal(r.json.policy.user.reported_phone,'+15555555555');
 });
+
+test('admin list action availability matches server authorization and protects owner',async()=>{
+  const env=setup(),token=await owner(env),device=await enroll(env),peer=await enroll(env,{phone:''});
+  const list=async credential=>(await call(env,'/api/admin/users',{token:credential})).json.users;
+  const initial=await list(token);
+  const self=initial.find(x=>x.role==='admin');
+  assert.equal(self.can_change_role,false);
+  assert.equal(self.can_change_features,false);
+  assert.equal(initial.find(x=>x.id===device.user.id).can_change_role,true);
+  const password=randomBytes(16).toString('hex');
+  await call(env,'/api/admin/users/'+device.user.id+'/role',{method:'PATCH',token,body:{role:'moderator',password}});
+  const session=await call(env,'/api/admin/login',{method:'POST',body:{installation_token:device.key,password}});
+  const rows=await list(session.json.token);
+  const subject=rows.find(x=>x.id===peer.user.id);
+  assert.equal(subject.can_change_status,true);
+  assert.equal(subject.can_change_role,false);
+  assert.equal(subject.can_change_features,false);
+  assert.equal(rows.find(x=>x.id===self.id).can_change_status,false);
+});

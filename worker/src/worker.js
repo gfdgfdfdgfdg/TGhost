@@ -27,7 +27,7 @@ async function route(request, env) {
     const actor = await requireSession(request, env, 'admin');
     if (actor instanceof Response) return actor;
     if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: ownsPanel(actor,env), supported_features: [...supportedFeatures] });
-    if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env);
+    if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env, actor);
     if (request.method === 'POST' && path === '/api/admin/link-installation') {
       await ensureRuntimeSchema(env);
       const body = await readJson(request);
@@ -138,7 +138,7 @@ async function getPolicy(request, env) {
   return json(await policyForUser(env, user), 200, { 'Cache-Control': 'private, no-store' });
 }
 
-async function listUsers(url, env) {
+async function listUsers(url, env, actor) {
   await ensureRuntimeSchema(env);
   const raw = (url.searchParams.get('q') || '').trim().slice(0,128);
   const receipt = /^[№#]\s*(\d+)$/.exec(raw)?.[1] || '';
@@ -167,6 +167,10 @@ async function listUsers(url, env) {
       const policy = computePolicy(row,catalog.map(c=>({...c,...byUser.get(row.id+':'+c.feature_key)})));
       const item = {...policy.user, features:policy.features};
       if (!item.display_name && !item.username && !item.phone) item.display_name = 'EyeGram №' + item.id;
+      const editable = !mutationError(actor,row,env,'status');
+      item.can_change_status = editable;
+      item.can_change_features = !mutationError(actor,row,env,'features');
+      item.can_change_role = editable && ownsPanel(actor,env);
       users.push(item);
     }
   }
