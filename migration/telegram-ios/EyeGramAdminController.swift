@@ -14,7 +14,11 @@ private let eyeGramFeatures = [
 final class EyeGramAdminAPI {
     static let shared = EyeGramAdminAPI()
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
-        var request = URLRequest(url: eyeGramAdminBaseURL.appendingPathComponent(path))
+        guard let url = URL(string: eyeGramAdminBaseURL.absoluteString + "/" + path) else {
+            DispatchQueue.main.async { completion(.failure(NSError(domain: "EyeGramAdmin", code: -2, userInfo: [NSLocalizedDescriptionKey: "invalid_url"]))) }
+            return
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("eyegram-ios-110", forHTTPHeaderField: "X-EyeGram-Client")
@@ -58,6 +62,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closePanel))
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = "Телефон, username или Telegram ID"
@@ -81,7 +86,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     private func login(_ message: String = "Введите пароль EyeGram Admin") {
         let alert = UIAlertController(title: "Доступ администратора", message: message, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "Пароль"; $0.isSecureTextEntry = true; $0.textContentType = .password }
-        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.navigationController?.popViewController(animated: true) })
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.dismiss(animated: true) })
         alert.addAction(UIAlertAction(title: "Войти", style: .default) { [weak self, weak alert] _ in
             let password = alert?.textFields?.first?.text ?? ""
             EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: ["phone": "+79933234320", "password": password]) { result in
@@ -91,6 +96,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         present(alert, animated: true)
     }
 
+    @objc private func closePanel() { dismiss(animated: true) }
     @objc private func refresh() { loadUsers() }
     func updateSearchResults(for searchController: UISearchController) {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(searchNow), object: nil)
@@ -194,7 +200,7 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func chooseStatus() {
-        let sheet = UIAlertController(title: "Статус пользователя", message: nil, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Статус пользователя", message: nil, preferredStyle: .alert)
         [("active", "Активен"), ("restricted", "Ограничен"), ("banned", "Заблокирован")].forEach { value, title in
             sheet.addAction(UIAlertAction(title: title, style: value == "banned" ? .destructive : .default) { [weak self] _ in
                 self?.update("status", value: value, body: ["status": value])
