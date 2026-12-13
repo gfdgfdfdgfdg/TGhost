@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { randomBytes, randomUUID, pbkdf2Sync } from 'node:crypto';
+import worker from '../src/worker.js';
+
+class D1 {
+  constructor() { this.sql = new DatabaseSync(':memory:'); }
+  prepare(query) {
+    const db=this.sql;
+    return { bind(...args) { this.args=args; return this; }, args:[],
+      async first() { return db.prepare(query).get(...this.args) || null; },
+      async all() { return {results:db.prepare(query).all(...this.args)}; },
+      async run() { return db.prepare(query).run(...this.args); }
+    };
+  }
+  async batch(items) {
+    this.sql.exec('BEGIN');
+    try { const results=[]; for(const item of items) results.push(await item.run()); this.sql.exec('COMMIT'); return results; }
+    catch(error) { this.sql.exec('ROLLBACK'); throw error; }
+  }
+}
+function setup() {
+  const DB=new D1(); DB.sql.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+  const salt=randomBytes(16),password='fixture-password-only';
+  const hash=['pbkdf2','sha256','1000',salt.toString('base64url'),pbkdf2Sync(password,salt,1000,32,'sha256').toString('base64url')].join('$');
+  return {DB,ADMIN_PHONE:'+15550000001',ADMIN_PASSWORD_HASH:hash,SESSION_TTL_SECONDS:'43200',password};
+}
+async function call(env,path,{method='GET',body,token,cf,headers={}}={}) {
+  const request=new Request('https://control.test'+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
+  if(cf) Object.defineProperty(request,'cf',{value:cf});
+  const response=await worker.fetch(request,env);return {status:response.status,json:await response.json()};
+}
+async function owner(env) {
+  const r=await call(env,'/api/admin/login',{method:'POST',body:{phone:env.ADMIN_PHONE,password:env.password}});
+  assert.equal(r.status,200);return r.json.token;
+}
+async function enroll(env,overrides={}) {
+  const key=randomBytes(32).toString('hex'),id=randomUUID();
+  const body={installation_id:id,installation_token:key,phone:'+15550000002',telegram_id:'123456',display_name:'Alice',...overrides};
+  const r=await call(env,'/api/v2/installations',{method:'POST',body,headers:{'CF-Connecting-IP':'2001:db8::123'},cf:{country:'RU',city:'Moscow',region:'Moscow',asn:64500,asOrganization:'Test network'}});
+  assert.equal(r.status,200,JSON.stringify(r.json));return {key,id,body,user:r.json.policy.user};
+}
+test('installation identity cannot overwrite owner; forwarded IP/body IP never win',async()=>{
+  const env=setup(),admin=await owner(env),device=await enroll(env,{phone:env.ADMIN_PHONE,ip:'127.0.0.1'});
+  assert.equal(device.user.identity_verified,false);assert.equal(device.user.role,'user');
+  assert.equal(device.user.last_ip,'2001:db8::123');assert.equal(device.user.city,'Moscow');
+  const me=await call(env,'/api/admin/me',{token:admin});assert.notEqual(me.json.id,device.user.id);
+  const spoof=await call(env,'/api/v2/heartbeat',{method:'POST',body:{phone:env.ADMIN_PHONE,telegram_id:'123456'}});
+  assert.equal(spoof.status,401);
+});
+test('ban survives heartbeat and app credential remains usable for unban',async()=>{
+  const env=setup(),admin=await owner(env),device=await enroll(env);
+  const path='/api/admin/users/'+device.user.id+'/status';
+  assert.equal((await call(env,path,{method:'PATCH',token:admin,body:{status:'banned',reason:'Test reason'}})).status,200);
+  let r=await call(env,'/api/v2/heartbeat',{method:'POST',token:device.key,body:{}});
+  assert.equal(r.json.policy.blocked,true);assert.equal(r.json.policy.user.ban_reason,'Test reason');
+  await call(env,path,{method:'PATCH',token:admin,body:{status:'active'}});
+  r=await call(env,'/api/v2/heartbeat',{method:'POST',token:device.key,body:{}});
+  assert.equal(r.json.policy.blocked,false);assert.equal(r.json.policy.user.status,'active');
+});
+test('feature change persists, unknown patch is atomic, restricted does not ban entire app',async()=>{
+  const env=setup(),admin=await owner(env),device=await enroll(env),base='/api/admin/users/'+device.user.id;
+  let r=await call(env,base+'/features',{method:'PATCH',token:admin,body:{features:{'appearance.premium':false}}});
+  assert.equal(r.status,200);assert.equal(r.json.policy.features['appearance.premium'],false);
+  r=await call(env,base+'/features',{method:'PATCH',token:admin,body:{features:{'app.access':false,'unknown':true}}});
+  assert.equal(r.status,409);
+  const fresh=await call(env,base,{token:admin});
+  assert.equal(fresh.json.policy.features['app.access'],true);assert.equal(fresh.json.policy.features['appearance.premium'],false);
+  await call(env,base+'/status',{method:'PATCH',token:admin,body:{status:'restricted'}});
+  r=await call(env,'/api/v2/heartbeat',{method:'POST',token:device.key,body:{}});
+  assert.equal(r.json.policy.blocked,false);assert.equal(r.json.policy.user.status,'restricted');
+  assert.equal((await call(env,base+'/features',{method:'PATCH',token:admin,body:{features:{'ghost.local_notes':false}}})).status,409);
+});
+test('device tokens cannot administer; expired administrator session fails on same UTC day',async()=>{
+  const env=setup(),admin=await owner(env),device=await enroll(env);
+  assert.equal((await call(env,'/api/admin/users',{token:device.key})).status,401);
+  env.DB.sql.prepare("UPDATE sessions SET expires_at=?").run(new Date(Date.now()-60000).toISOString());
+  assert.equal((await call(env,'/api/admin/me',{token:admin})).status,401);
+});
+test('expired ban and override restore access; no supplied IP accepted',async()=>{
+  const env=setup(),device=await enroll(env),past=new Date(Date.now()-60000).toISOString();
+  env.DB.sql.prepare("UPDATE users SET status='banned',ban_expires_at=? WHERE id=?").run(past,device.user.id);
+  env.DB.sql.prepare("INSERT INTO user_feature_overrides(user_id,feature_key,enabled,expires_at) VALUES(?,'appearance.premium',0,?)").run(device.user.id,past);
+  const r=await call(env,'/api/v2/heartbeat',{method:'POST',token:device.key,body:{ip:'198.51.100.1'},headers:{'X-Forwarded-For':'198.51.100.2'}});
+  assert.equal(r.json.policy.blocked,false);assert.equal(r.json.policy.features['appearance.premium'],true);assert.equal(r.json.policy.user.last_ip,null);
+});
+test('enrollment retry keeps the same user; another secret cannot take over',async()=>{
+  const env=setup(),device=await enroll(env);
+  let r=await call(env,'/api/v2/installations',{method:'POST',body:device.body});
+  assert.equal(r.json.policy.user.id,device.user.id);
+  r=await call(env,'/api/v2/installations',{method:'POST',body:{...device.body,installation_token:randomBytes(32).toString('hex')}});
+  assert.equal(r.status,409);
+});
+test('search includes reported identity and display name; bad expiry leaves status unchanged',async()=>{
+  const env=setup(),admin=await owner(env),device=await enroll(env);
+  assert.equal((await call(env,'/api/admin/users?q=Alice',{token:admin})).json.users.length,1);
+  assert.equal((await call(env,'/api/admin/users?q=123456',{token:admin})).json.users.length,1);
+  const r=await call(env,'/api/admin/users/'+device.user.id+'/status',{method:'PATCH',token:admin,body:{status:'banned',expires_at:'invalid'}});
+  assert.equal(r.status,400);assert.equal((await call(env,'/api/admin/users/'+device.user.id,{token:admin})).json.user.status,'active');
+});

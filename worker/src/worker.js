@@ -1,4 +1,5 @@
 const encoder = new TextEncoder();
+const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium']);
 
 export default {
   async fetch(request, env) {
@@ -14,19 +15,35 @@ export default {
 async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
-  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control' });
+  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', policy_protocol: 2 });
+  if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
+  if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
   if (request.method === 'GET' && path === '/admin') return html(adminPage());
-  if (request.method === 'POST' && path === '/api/v1/heartbeat') return heartbeat(request, env);
+  if (request.method === 'POST' && path === '/api/v1/heartbeat') return json({ error: 'client_upgrade_required' }, 410);
   if (request.method === 'POST' && path === '/api/admin/login') return adminLogin(request, env);
   if (request.method === 'POST' && path === '/api/admin/logout') return adminLogout(request, env);
 
   if (path.startsWith('/api/admin/')) {
     const actor = await requireSession(request, env, 'admin');
     if (actor instanceof Response) return actor;
-    if (request.method === 'GET' && path === '/api/admin/me') return json(publicUser(actor));
+    if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: actor.phone_e164 === normalizePhone(env.ADMIN_PHONE), supported_features: [...supportedFeatures] });
     if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env);
+    if (request.method === 'POST' && path === '/api/admin/link-installation') {
+      const body = await readJson(request);
+      if (!/^[0-9a-f]{64}$/i.test(body.installation_token || '')) return json({error:'invalid_installation'},400);
+      const installed = await env.DB.prepare('SELECT * FROM installations WHERE token_hash=?').bind(await sha256(body.installation_token)).first();
+      if (!installed) return json({error:'installation_not_found'},404);
+      const deviceUser = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(installed.user_id).first();
+      if (normalizePhone(deviceUser.reported_phone || deviceUser.phone_e164) !== actor.phone_e164) return json({error:'account_mismatch'},403);
+      await env.DB.batch([
+        env.DB.prepare('UPDATE installations SET user_id=? WHERE id=?').bind(actor.id,installed.id),
+        auditStatement(env,actor.id,actor.id,'installation.linked',{})
+      ]);
+      return json({ok:true});
+    }
     if (request.method === 'GET' && path === '/api/admin/audit') return listAudit(env);
     const match = path.match(/^\/api\/admin\/users\/(\d+)(?:\/(status|features|role))?$/);
+    if (match && request.method === 'GET' && !match[2]) return userDetail(env, Number(match[1]));
     if (match && request.method === 'PATCH' && match[2] === 'status') return updateStatus(request, env, actor, Number(match[1]));
     if (match && request.method === 'PATCH' && match[2] === 'features') return updateFeatures(request, env, actor, Number(match[1]));
     if (match && request.method === 'PATCH' && match[2] === 'role') return updateRole(request, env, actor, Number(match[1]));
@@ -53,13 +70,13 @@ async function adminLogin(request, env) {
     const credential = await env.DB.prepare('SELECT password_hash FROM admin_credentials WHERE user_id=?').bind(user.id).first();
     valid = Boolean(credential && await verifyPassword(body.password || '', credential.password_hash));
   }
-  if (!valid || !user) {
+  if (!valid || !user || effectiveBan(user)) {
     await delay(350);
     return json({ error: 'invalid_credentials' }, 401);
   }
   const token = randomToken();
   await createSession(env, user.id, token, 'admin', request);
-  return json({ user: publicUser(user) }, 200, {
+  return json({ token, user: publicUser(user), is_owner: isOwner }, 200, {
     'Set-Cookie': cookie('eyegram_admin', token, Number(env.SESSION_TTL_SECONDS || 43200))
   });
 }
@@ -98,113 +115,163 @@ async function listUsers(url, env) {
   const like = `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
   const rows = await env.DB.prepare(`SELECT u.*, COUNT(o.feature_key) override_count FROM users u
     LEFT JOIN user_feature_overrides o ON o.user_id=u.id
-    WHERE (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\')
+    WHERE (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
     GROUP BY u.id ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, u.updated_at DESC LIMIT 200`)
-    .bind(query, like, like, like).all();
+    .bind(query, like, like, like, like, like, like).all();
   const users = [];
   for (const row of rows.results) {
     const policy = await policyForUser(env, row);
     users.push({ ...publicUser(row), features: policy.features });
   }
-  return json({ users });
+  return json({ users, limit: 200, truncated: users.length === 200, supported_features: [...supportedFeatures] });
 }
 
+function mutationError(actor, target, env, permission) {
+  if (!target) return json({ error: 'user_not_found' }, 404);
+  if (target.id === actor.id || target.phone_e164 === normalizePhone(env.ADMIN_PHONE)) return json({ error: 'protected_user' }, 403);
+  if (target.role !== 'user' && actor.phone_e164 !== normalizePhone(env.ADMIN_PHONE)) return json({ error: 'owner_required' }, 403);
+  if (permission === 'features' && actor.role === 'moderator') return json({ error: 'permission_denied' }, 403);
+  return null;
+}
+function mutationExpiry(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms) || ms <= Date.now()) throw new Error('invalid_expiry');
+  return new Date(ms).toISOString();
+}
+function auditStatement(env, actor, target, action, details) {
+  return env.DB.prepare('INSERT INTO audit_log(actor_user_id,target_user_id,action,details_json) VALUES(?,?,?,?)')
+    .bind(actor, target, action, JSON.stringify(details));
+}
+async function userDetail(env, id) {
+  const row = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();
+  if (!row) return json({ error: 'user_not_found' }, 404);
+  const policy = await policyForUser(env, row);
+  return json({ user: { ...publicUser(row), features: policy.features }, policy, supported_features: [...supportedFeatures] });
+}
 async function updateStatus(request, env, actor, targetId) {
   const body = await readJson(request);
-  if (!['active', 'restricted', 'banned'].includes(body.status)) return json({ error: 'invalid_status' }, 400);
+  if (!['active','restricted','banned'].includes(body.status)) return json({ error: 'invalid_status' },400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
-  if (!target) return json({ error: 'user_not_found' }, 404);
-  if (target.role === 'admin' || target.id === actor.id) return json({ error: 'admin_protected' }, 403);
-  const expires = body.expires_at || null;
-  await env.DB.prepare(`UPDATE users SET status=?,ban_reason=?,ban_expires_at=?,updated_at=datetime('now') WHERE id=?`)
-    .bind(body.status, body.reason || null, expires, targetId).run();
-  if (body.status === 'banned') await env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND revoked_at IS NULL").bind(targetId).run();
-  await audit(env, actor.id, targetId, 'user.status_changed', { status: body.status, reason: body.reason || null, expires_at: expires });
-  return json({ ok: true });
+  const denied = mutationError(actor,target,env,'status'); if (denied) return denied;
+  let expiry; try { expiry = mutationExpiry(body.expires_at); } catch { return json({error:'invalid_expiry'},400); }
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0,500) : null;
+  const statements = [
+    env.DB.prepare("UPDATE users SET status=?,ban_reason=?,ban_expires_at=?,updated_at=datetime('now') WHERE id=?")
+      .bind(body.status,body.status === 'active' ? null : reason,body.status === 'active' ? null : expiry,targetId),
+    auditStatement(env,actor.id,targetId,'user.status_changed',{status:body.status,reason,expires_at:expiry})
+  ];
+  // Keep the installation credential: a blocked device must still fetch its ban and later unban.
+  if (body.status === 'banned') statements.push(env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId));
+  await env.DB.batch(statements);
+  return userDetail(env,targetId);
 }
-
 async function updateFeatures(request, env, actor, targetId) {
   const body = await readJson(request);
-  if (!body.features || typeof body.features !== 'object') return json({ error: 'invalid_features' }, 400);
+  if (!body.features || Array.isArray(body.features) || typeof body.features !== 'object' || !Object.keys(body.features).length) return json({error:'invalid_features'},400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
-  if (!target) return json({ error: 'user_not_found' }, 404);
-  if (target.role === 'admin') return json({ error: 'admin_protected' }, 403);
-  const known = await env.DB.prepare('SELECT feature_key FROM feature_catalog').all();
-  const allowed = new Set(known.results.map(x => x.feature_key));
-  for (const [key, value] of Object.entries(body.features)) {
-    if (!allowed.has(key) || ![true, false, null].includes(value)) return json({ error: 'invalid_feature', feature: key }, 400);
-    if (value === null) await env.DB.prepare('DELETE FROM user_feature_overrides WHERE user_id=? AND feature_key=?').bind(targetId, key).run();
-    else await env.DB.prepare(`INSERT INTO user_feature_overrides(user_id,feature_key,enabled,reason,expires_at)
-      VALUES(?,?,?,?,?) ON CONFLICT(user_id,feature_key) DO UPDATE SET enabled=excluded.enabled,reason=excluded.reason,
-      expires_at=excluded.expires_at,updated_at=datetime('now')`)
-      .bind(targetId, key, value ? 1 : 0, body.reason || null, body.expires_at || null).run();
+  const denied = mutationError(actor,target,env,'features'); if (denied) return denied;
+  let expiry; try { expiry = mutationExpiry(body.expires_at); } catch { return json({error:'invalid_expiry'},400); }
+  // Validate the entire patch before writing anything.
+  for (const [key,value] of Object.entries(body.features)) {
+    if (!supportedFeatures.has(key)) return json({error:'feature_not_supported',feature:key},409);
+    if (![true,false,null].includes(value)) return json({error:'invalid_feature',feature:key},400);
   }
-  await audit(env, actor.id, targetId, 'user.features_changed', { features: body.features, reason: body.reason || null });
-  return json({ ok: true, policy: await policyForUser(env, target) });
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0,500) : null;
+  const statements = Object.entries(body.features).map(([key,value]) => value === null
+    ? env.DB.prepare('DELETE FROM user_feature_overrides WHERE user_id=? AND feature_key=?').bind(targetId,key)
+    : env.DB.prepare(`INSERT INTO user_feature_overrides(user_id,feature_key,enabled,reason,expires_at)
+      VALUES(?,?,?,?,?) ON CONFLICT(user_id,feature_key) DO UPDATE SET enabled=excluded.enabled,
+      reason=excluded.reason,expires_at=excluded.expires_at,updated_at=datetime('now')`).bind(targetId,key,value ? 1 : 0,reason,expiry));
+  statements.push(env.DB.prepare("UPDATE users SET updated_at=datetime('now') WHERE id=?").bind(targetId));
+  statements.push(auditStatement(env,actor.id,targetId,'user.features_changed',{features:body.features,reason}));
+  await env.DB.batch(statements);
+  return userDetail(env,targetId);
 }
 
 async function updateRole(request, env, actor, targetId) {
-  if (actor.phone_e164 !== normalizePhone(env.ADMIN_PHONE)) return json({ error: 'owner_required' }, 403);
+  if (actor.phone_e164 !== normalizePhone(env.ADMIN_PHONE)) return json({error:'owner_required'},403);
   const body = await readJson(request);
-  if (!['user', 'moderator', 'admin'].includes(body.role)) return json({ error: 'invalid_role' }, 400);
+  if (!['user','moderator','admin'].includes(body.role)) return json({error:'invalid_role'},400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
-  if (!target || target.id === actor.id) return json({ error: 'protected_user' }, 403);
-  if (body.role !== 'user' && String(body.password || '').length < 10) return json({ error: 'password_too_short' }, 400);
-  await env.DB.prepare("UPDATE users SET role=?,updated_at=datetime('now') WHERE id=?").bind(body.role, targetId).run();
-  if (body.role === 'user') {
-    await env.DB.prepare('DELETE FROM admin_credentials WHERE user_id=?').bind(targetId).run();
-    await env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId).run();
-  } else {
-    const passwordHash = await hashPassword(String(body.password));
-    await env.DB.prepare(`INSERT INTO admin_credentials(user_id,password_hash,permissions_json,updated_at)
-      VALUES(?,?,?,datetime('now')) ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash,
-      permissions_json=excluded.permissions_json,updated_at=datetime('now')`)
-      .bind(targetId, passwordHash, JSON.stringify(body.role === 'admin' ? ['users.read','users.write','features.write'] : ['users.read','users.write'])).run();
-  }
-  await audit(env, actor.id, targetId, 'user.role_changed', { role: body.role });
-  return json({ ok: true });
+  if (!target || target.id === actor.id) return json({error:'protected_user'},403);
+  const phone = normalizePhone(target.phone_e164 || target.reported_phone);
+  if (body.role !== 'user' && (!phone || String(body.password || '').length < 10)) return json({error:'phone_or_password_required'},400);
+  // An administrator credential can only be assigned by the authenticated owner.
+  const collision = phone ? await env.DB.prepare('SELECT id FROM users WHERE phone_e164=? AND id<>?').bind(phone,targetId).first() : null;
+  if (collision) return json({error:'phone_already_assigned'},409);
+  const passwordHash = body.role === 'user' ? null : await hashPassword(String(body.password));
+  const statements = [
+    env.DB.prepare("UPDATE users SET role=?,phone_e164=?,updated_at=datetime('now') WHERE id=?").bind(body.role,phone,targetId),
+    env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE user_id=? AND kind='admin'").bind(targetId)
+  ];
+  if (body.role === 'user') statements.push(env.DB.prepare('DELETE FROM admin_credentials WHERE user_id=?').bind(targetId));
+  else statements.push(env.DB.prepare(`INSERT INTO admin_credentials(user_id,password_hash,permissions_json,updated_at)
+    VALUES(?,?,?,datetime('now')) ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash,
+    permissions_json=excluded.permissions_json,updated_at=datetime('now')`)
+    .bind(targetId,passwordHash,JSON.stringify(body.role === 'admin' ? ['users.read','users.write','features.write'] : ['users.read','users.write'])));
+  statements.push(auditStatement(env,actor.id,targetId,'user.role_changed',{role:body.role}));
+  await env.DB.batch(statements);
+  return userDetail(env,targetId);
 }
 
-async function heartbeat(request, env) {
-  if (request.headers.get('X-EyeGram-Client') !== 'eyegram-ios-110') return json({ error: 'invalid_client' }, 401);
+async function enrollInstallation(request, env) {
   await ensureRuntimeSchema(env);
   const body = await readJson(request);
-  const phone = normalizePhone(body.phone);
-  const installationId = String(body.installation_id || '').slice(0, 100);
-  if (!phone || installationId.length < 16) return json({ error: 'invalid_identity' }, 400);
+  // This is an installation credential, NOT proof of Telegram identity.
+  const id = String(body.installation_id || '');
+  const token = String(body.installation_token || '');
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(token)) return json({error:'invalid_installation'},400);
+  const digest = await sha256(token);
+  let registration = await env.DB.prepare('SELECT * FROM installations WHERE id=?').bind(id).first();
+  if (registration && !timingSafeEqual(encoder.encode(registration.token_hash),encoder.encode(digest))) return json({error:'installation_conflict'},409);
+  if (!registration) {
+    // Never merge unverified claims with an existing phone, Telegram ID or administrator.
+    const user = await env.DB.prepare(`INSERT INTO users(reported_phone,reported_telegram_id,username,display_name)
+      VALUES(?,?,?,?) RETURNING *`).bind(normalizePhone(body.phone),String(body.telegram_id || '').slice(0,30),
+        String(body.username || '').slice(0,64) || null,String(body.display_name || '').slice(0,128) || null).first();
+    try { await env.DB.prepare('INSERT INTO installations(id,user_id,token_hash) VALUES(?,?,?)').bind(id,user.id,digest).run(); }
+    catch { return json({error:'enrollment_conflict'},409); }
+  }
+  return installationHeartbeat(request,env,body,token);
+}
+async function installationHeartbeat(request, env, suppliedBody, suppliedToken) {
+  await ensureRuntimeSchema(env);
+  const token = suppliedToken || bearer(request);
+  if (!token || !/^[0-9a-f]{64}$/i.test(token)) return json({error:'unauthorized'},401);
+  const registration = await env.DB.prepare('SELECT * FROM installations WHERE token_hash=?').bind(await sha256(token)).first();
+  if (!registration) return json({error:'unauthorized'},401);
+  const body = suppliedBody || await readJson(request);
+  // Cloudflare-provided metadata only; ignore every IP/geo field submitted by the client.
   const cf = request.cf || {};
-  const ip = (request.headers.get('CF-Connecting-IP') || '').slice(0, 64);
-  const user = await env.DB.prepare(`INSERT INTO users(phone_e164,last_seen_at,last_ip,country,region,city,timezone,colo,installation_id,last_user_agent,app_version,app_build)
-    VALUES(?,datetime('now'),?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(phone_e164) DO UPDATE SET last_seen_at=datetime('now'),last_ip=excluded.last_ip,country=excluded.country,
-    region=excluded.region,city=excluded.city,timezone=excluded.timezone,colo=excluded.colo,installation_id=excluded.installation_id,
-    last_user_agent=excluded.last_user_agent,app_version=excluded.app_version,app_build=excluded.app_build,updated_at=datetime('now')
-    RETURNING *`)
-    .bind(phone, ip || null, cf.country || null, cf.region || null, cf.city || null, cf.timezone || null, cf.colo || null,
-      installationId, (request.headers.get('User-Agent') || '').slice(0,300), String(body.app_version || '').slice(0,30), String(body.build || '').slice(0,30)).first();
-  if (effectiveBan(user)) return json({ error: 'banned', reason: user.ban_reason, expires_at: user.ban_expires_at }, 403);
-  return json({ ok: true, policy: await policyForUser(env, user) });
+  const ip = request.headers.get('CF-Connecting-IP') || null;
+  await env.DB.prepare(`UPDATE users SET last_seen_at=datetime('now'),last_ip=?,country=?,region=?,city=?,timezone=?,colo=?,
+    asn=?,network_name=?,app_version=?,app_build=? WHERE id=?`)
+    .bind(ip,cf.country || null,cf.region || null,cf.city || null,cf.timezone || null,cf.colo || null,
+      cf.asn ? String(cf.asn) : null,cf.asOrganization || null,String(body.app_version || '').slice(0,30),
+      String(body.build || '').slice(0,30),registration.user_id).run();
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(registration.user_id).first();
+  return json({ok:true,policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
 }
 
-let schemaReady;
+const schemaPromises = new WeakMap();
 async function ensureRuntimeSchema(env) {
-  if (schemaReady) return schemaReady;
-  schemaReady = (async () => {
-    const columns = [
-      ['last_ip','TEXT'],['country','TEXT'],['region','TEXT'],['city','TEXT'],['timezone','TEXT'],['colo','TEXT'],
-      ['installation_id','TEXT'],['last_user_agent','TEXT'],['app_version','TEXT'],['app_build','TEXT']
-    ];
-    for (const [name, type] of columns) {
-      try { await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${name} ${type}`).run(); } catch {}
+  if (schemaPromises.has(env.DB)) return schemaPromises.get(env.DB);
+  const promise = (async () => {
+    const result = await env.DB.prepare('PRAGMA table_info(users)').all();
+    const existing = new Set(result.results.map(x=>x.name));
+    for (const name of ['last_ip','country','region','city','timezone','colo','installation_id','last_user_agent','app_version','app_build','reported_phone','reported_telegram_id','asn','network_name']) {
+      if (!existing.has(name)) await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${name} TEXT`).run();
     }
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS installations (
+      id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_credentials (
-      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      password_hash TEXT NOT NULL,
-      permissions_json TEXT NOT NULL DEFAULT '[]',
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    )`).run();
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,
+      permissions_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
   })();
-  return schemaReady;
+  schemaPromises.set(env.DB,promise);
+  try { await promise; } catch (error) { schemaPromises.delete(env.DB); throw error; }
 }
 
 async function listAudit(env) {
@@ -223,8 +290,9 @@ async function policyForUser(env, user) {
     const overrideActive = row.enabled !== null && row.enabled !== undefined && (!row.expires_at || Date.parse(row.expires_at) > now);
     features[row.feature_key] = overrideActive ? Boolean(row.enabled) : Boolean(row.default_enabled);
   }
-  if (user.status === 'restricted') features['app.access'] = false;
-  return { version: 1, user: publicUser(user), features, fetched_at: new Date().toISOString() };
+  if (effectiveBan(user)) features['app.access'] = false;
+  const status = user.status === 'banned' && !effectiveBan(user) ? 'active' : user.status;
+  return { version: 2, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
 }
 
 async function ensureAdmin(env, phone) {
@@ -241,11 +309,12 @@ async function createSession(env, userId, token, kind, request) {
 }
 
 async function requireSession(request, env, kind) {
-  const token = kind === 'admin' ? cookieValue(request, 'eyegram_admin') : bearer(request);
+  await ensureRuntimeSchema(env);
+  const token = kind === 'admin' ? (bearer(request) || cookieValue(request, 'eyegram_admin')) : bearer(request);
   if (!token) return json({ error: 'unauthorized' }, 401);
   const row = await env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.token_hash=? AND s.kind=? AND s.revoked_at IS NULL AND s.expires_at>datetime('now')`).bind(await sha256(token), kind).first();
-  if (!row || (kind === 'admin' && !['admin', 'moderator'].includes(row.role))) return json({ error: 'unauthorized' }, 401);
+    WHERE s.token_hash=? AND s.kind=? AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')`).bind(await sha256(token), kind).first();
+  if (!row || effectiveBan(row) || (kind === 'admin' && !['admin', 'moderator'].includes(row.role))) return json({ error: 'unauthorized' }, 401);
   return row;
 }
 
@@ -285,7 +354,7 @@ async function audit(env, actor, target, action, details) {
     .bind(actor, target, action, JSON.stringify(details)).run();
 }
 
-function publicUser(u) { return { id: u.id, telegram_id: u.telegram_id, phone: u.phone_e164, username: u.username, display_name: u.display_name, role: u.role, status: u.status, ban_reason: u.ban_reason, ban_expires_at: u.ban_expires_at, created_at: u.created_at, updated_at: u.updated_at, last_seen_at: u.last_seen_at, last_ip: u.last_ip, country: u.country, region: u.region, city: u.city, timezone: u.timezone, colo: u.colo, app_version: u.app_version, app_build: u.app_build, override_count: u.override_count }; }
+function publicUser(u) { return { identity_verified: Boolean(u.telegram_id), reported_phone: u.reported_phone, reported_telegram_id: u.reported_telegram_id, asn: u.asn, network_name: u.network_name, id: u.id, telegram_id: u.telegram_id, phone: u.phone_e164, username: u.username, display_name: u.display_name, role: u.role, status: u.status, ban_reason: u.ban_reason, ban_expires_at: u.ban_expires_at, created_at: u.created_at, updated_at: u.updated_at, last_seen_at: u.last_seen_at, last_ip: u.last_ip, country: u.country, region: u.region, city: u.city, timezone: u.timezone, colo: u.colo, app_version: u.app_version, app_build: u.app_build, override_count: u.override_count }; }
 function effectiveBan(u) { return u.status === 'banned' && (!u.ban_expires_at || Date.parse(u.ban_expires_at) > Date.now()); }
 function normalizePhone(v) { const s = String(v || '').replace(/[^\d+]/g, ''); return /^\+\d{10,15}$/.test(s) ? s : null; }
 function bearer(r) { const h = r.headers.get('Authorization') || ''; return h.startsWith('Bearer ') ? h.slice(7) : null; }
@@ -299,7 +368,7 @@ function hexBytes(v) { if (!/^[0-9a-f]{64}$/i.test(v)) return new Uint8Array(); 
 function timingSafeEqual(a, b) { if (a.length !== b.length) return false; let diff = 0; for (let i=0;i<a.length;i++) diff |= a[i] ^ b[i]; return diff === 0; }
 async function readJson(r) { try { return await r.json(); } catch { return {}; } }
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-function json(body, status=200, headers={}) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff',...headers } }); }
+function json(body, status=200, headers={}) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff','Cache-Control':'no-store',...headers } }); }
 function html(body) { return new Response(body, { headers: { 'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",'X-Frame-Options':'DENY' } }); }
 
 function adminPage() { return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>EyeGram Control</title><style>
