@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram admin search and registration receipt fixes'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release restricted feature policy and delegated admin session checks'
     concurrency: eyegram-production
     runs-on: ubuntu-latest
     timeout-minutes: 20
