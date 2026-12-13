@@ -12,7 +12,24 @@ CREATE TABLE IF NOT EXISTS users (
   ban_expires_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  last_seen_at TEXT
+  last_seen_at TEXT,
+  last_ip TEXT,
+  country TEXT,
+  region TEXT,
+  city TEXT,
+  timezone TEXT,
+  colo TEXT,
+  installation_id TEXT,
+  last_user_agent TEXT,
+  app_version TEXT,
+  app_build TEXT
+);
+
+CREATE TABLE IF NOT EXISTS admin_credentials (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  password_hash TEXT NOT NULL,
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS feature_catalog (
