@@ -14,10 +14,13 @@ private let eyeGramFeatures = [
 
 final class EyeGramAdminAPI {
     static let shared = EyeGramAdminAPI()
+    static let access = EyeGramAdminAPI()
+    static let invalidated = Notification.Name("EyeGramAdminSessionInvalidated")
     private var session = URLSession(configuration: .ephemeral)
     func reset() {
         session.invalidateAndCancel()
         session = URLSession(configuration: .ephemeral)
+        if self === EyeGramAdminAPI.shared { NotificationCenter.default.post(name: EyeGramAdminAPI.invalidated, object: nil) }
     }
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, bearer: String? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard let url = URL(string: eyeGramAdminBaseURL.absoluteString + "/" + path) else {
@@ -44,7 +47,13 @@ final class EyeGramAdminAPI {
                 result = .failure(NSError(domain: "EyeGramAdmin", code: (response as? HTTPURLResponse)?.statusCode ?? -1, userInfo: [NSLocalizedDescriptionKey: message]))
             }
             let reply = result
-            DispatchQueue.main.async { if self.session === activeSession { completion(reply) } }
+            DispatchQueue.main.async { guard self.session === activeSession else { return }
+                if path.hasPrefix("api/admin/"), path != "api/admin/login", path != "api/admin/me",
+                   (response as? HTTPURLResponse)?.statusCode == 401 {
+                    self.reset()
+                    return
+                }
+                completion(reply) }
         }.resume()
     }
 }
@@ -63,7 +72,7 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
         "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
     ]
     if name.isEmpty && username == nil { payload.removeValue(forKey: "username") }
-    EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: payload) { result in
+    EyeGramAdminAPI.access.request("api/v2/installations", method: "POST", body: payload) { result in
         switch result {
         case let .failure(error):
             done((error as NSError).code == 404 ? "На сервере нет API v2. Регистрация не выполнена." : "Ошибка регистрации — " + error.localizedDescription)
@@ -84,7 +93,11 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
             EyeGramAdminAPI.shared.request("api/admin/link-installation", method: "POST", body: ["installation_token":token]) { reply in
                 switch reply {
                 case let .failure(error): done("Ошибка привязки — " + error.localizedDescription)
-                case let .success(data): done(data["ok"] as? Bool == true ? "Профиль привязан" : "Привязка не подтверждена")
+                case let .success(data):
+                    if let linked = data["user_id"] as? Int, data["ok"] as? Bool == true {
+                        defaults.set(linked, forKey: key + ".receipt")
+                        done("Профиль привязан · №" + String(linked))
+                    } else { done("Привязка не подтверждена") }
                 }
             }
         }
@@ -99,6 +112,8 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     private var generation = 0
     private var rights = Set<String>()
     private var sorted = false
+    private var authenticated = false
+    private var pageOffset = 0
     private var loginRequested = false
     private let search = UISearchController(searchResultsController: nil)
 
@@ -107,6 +122,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionEnded), name: EyeGramAdminAPI.invalidated, object: nil)
         overrideUserInterfaceStyle = .dark
         view.tintColor = .systemPurple
         navigationController?.navigationBar.tintColor = .systemPurple
@@ -116,7 +132,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = "Имя, телефон, username или Telegram ID"
         navigationItem.searchController = search
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh))
+        navigationItem.leftBarButtonItems = [navigationItem.leftBarButtonItem, UIBarButtonItem(image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), style: .plain, target: self, action: #selector(signOut))].compactMap { $0 }
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(image: UIImage(systemName: "person.crop.circle.badge.plus"), style: .plain, target: self, action: #selector(linkProfile)),
             UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refresh)),
@@ -133,7 +149,14 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     private func checkSession() {
         EyeGramAdminAPI.shared.request("api/admin/me") { [weak self] result in
-            if case .success = result { self?.loadUsers() } else { self?.login() }
+            guard let self = self else { return }
+            switch result {
+            case .success: self.authenticated = true; self.loadUsers()
+            case let .failure(error):
+                self.refreshControl?.endRefreshing()
+                if (error as NSError).code == 401 { self.login() }
+                else { self.showError(error.localizedDescription) }
+            }
         }
     }
 
@@ -157,7 +180,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
             }
             EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: body) { result in
                 switch result {
-                case .success: panel.loadUsers()
+                case .success: panel.authenticated = true; panel.loadUsers()
                 case let .failure(error):
                     if (error as NSError).code == 401 { panel.login("Проверьте пароль и права этого устройства.") }
                     else { panel.showError(error.localizedDescription) }
@@ -165,6 +188,24 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
             }
         })
         present(alert, animated: true)
+    }
+
+    @objc private func sessionEnded() {
+        authenticated = false
+        generation += 1
+        users.removeAll()
+        tableView.reloadData()
+        navigationController?.view.isHidden = true
+        navigationController?.presentingViewController?.dismiss(animated: false)
+    }
+
+    @objc private func signOut() {
+        guard authenticated else { return }
+        EyeGramAdminAPI.shared.request("api/admin/logout", method: "POST") { [weak self] result in
+            if case let .success(data) = result, data["ok"] as? Bool == true {
+                EyeGramAdminAPI.shared.reset()
+            } else { self?.showError("Сервер не подтвердил выход. Повторите попытку.") }
+        }
     }
 
     @objc private func closePanel() { dismiss(animated: true) }
@@ -181,33 +222,53 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
     }
 
     @objc private func sortList() { sorted.toggle(); loadUsers() }
-    @objc private func refresh() { loadUsers() }
+    @objc private func refresh() { if authenticated { loadUsers() } else { checkSession() } }
     func updateSearchResults(for searchController: UISearchController) {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(searchNow), object: nil)
         perform(#selector(searchNow), with: nil, afterDelay: 0.25)
     }
-    @objc private func searchNow() { loadUsers() }
+    @objc private func searchNow() { pageOffset = 0; loadUsers() }
 
     private func loadUsers() {
+        guard authenticated else { return }
         generation += 1
         let current = generation
         navigationItem.prompt = "Загрузка…"
         let query = (search.searchBar.text ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        EyeGramAdminAPI.shared.request("api/admin/users?q=\(query)") { [weak self] result in
+        EyeGramAdminAPI.shared.request("api/admin/users?q=\(query)&offset=\(pageOffset)") { [weak self] result in
             guard let controller = self, current == controller.generation else { return }
             controller.navigationItem.prompt = nil
             controller.refreshControl?.endRefreshing()
             switch result {
             case let .success(json):
                 guard let rows = json["users"] as? [[String: Any]] else { controller.showError("Некорректный ответ"); return }
+                controller.setPages(hasNext: json["truncated"] as? Bool == true)
                 controller.rights = Set(json["supported_features"] as? [String] ?? ["app.access", "ghost.deleted_messages", "appearance.premium"])
                 controller.users = controller.sorted ? rows.sorted { ($0["last_seen_at"] as? String ?? "") > ($1["last_seen_at"] as? String ?? "") } : rows
                 controller.navigationItem.prompt = rows.isEmpty ? "Никого не найдено" : (controller.sorted ? "По активности" : nil)
                 controller.tableView.reloadData()
             case let .failure(error):
-                if (error as NSError).code == 401 { self?.login() } else { self?.showError(error.localizedDescription) }
+                controller.users.removeAll()
+                controller.tableView.reloadData()
+                controller.showError(error.localizedDescription)
             }
         }
+    }
+
+    @objc private func previousPage() { pageOffset = max(0, pageOffset - 200); loadUsers() }
+    @objc private func nextPage() { pageOffset += 200; loadUsers() }
+    private func setPages(hasNext: Bool) {
+        let back = UIButton(type: .system), next = UIButton(type: .system)
+        back.setTitle("Назад", for: .normal)
+        next.setTitle("Далее", for: .normal)
+        back.isEnabled = pageOffset > 0
+        next.isEnabled = hasNext
+        back.addTarget(self, action: #selector(previousPage), for: .touchUpInside)
+        next.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
+        let controls = UIStackView(arrangedSubviews: [back, next])
+        controls.distribution = .fillEqually
+        controls.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 52)
+        tableView.tableFooterView = hasNext || pageOffset > 0 ? controls : nil
     }
 
     private func showError(_ text: String) {
@@ -246,6 +307,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         tableView.deselectRow(at: indexPath, animated: true)
         let detail = EyeGramUserAdminController(user: users[indexPath.row])
         detail.rights = rights
+        guard authenticated, users.indices.contains(indexPath.row) else { return }
         let selected = users[indexPath.row]
         detail.canChangeStatus = selected["can_change_status"] as? Bool ?? false
         detail.canChangeRole = selected["can_change_role"] as? Bool ?? false
@@ -449,6 +511,7 @@ public final class EyeGramAccess: NSObject {
         cover = nil
         host = window
         id = account ?? ""
+        EyeGramAdminAPI.access.reset()
         EyeGramAdminAPI.shared.reset()
         validUntil = 0
         locked = false
@@ -507,6 +570,9 @@ public final class EyeGramAccess: NSObject {
             let role = user["role"] as? String ?? "user"
             let elevated = full && (role == "admin" || role == "moderator")
             let roleKey = "EyeGram.Admin." + self.id
+            let previousRole = defaults.string(forKey: roleKey + ".role")
+            if elevated && previousRole != nil && previousRole != role { EyeGramAdminAPI.shared.reset() }
+            defaults.set(role, forKey: roleKey + ".role")
             if defaults.bool(forKey: roleKey) != elevated {
                 defaults.set(elevated, forKey: roleKey)
                 if !elevated { EyeGramAdminAPI.shared.reset() }
@@ -519,13 +585,13 @@ public final class EyeGramAccess: NSObject {
                 self.cover = nil
             }
         }
-        EyeGramAdminAPI.shared.request("api/v2/heartbeat", method: "POST", body: info, bearer: token) { [weak self] response in
+        EyeGramAdminAPI.access.request("api/v2/heartbeat", method: "POST", body: info, bearer: token) { [weak self] response in
             guard self?.generation == requestGeneration else { return }
             if case let .failure(error) = response, (error as NSError).code == 401 {
                 var record = info
                 record["installation_id"] = device
                 record["installation_token"] = token
-                EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: record, completion: finish)
+                EyeGramAdminAPI.access.request("api/v2/installations", method: "POST", body: record, completion: finish)
             } else { finish(response) }
         }
     }

@@ -15,6 +15,8 @@ export default {
 async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
+  const origin = request.headers.get('Origin');
+  if (request.method !== 'GET' && origin && origin !== url.origin) return json({error:'invalid_origin'},403);
   if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
@@ -31,27 +33,30 @@ async function route(request, env) {
     if (request.method === 'POST' && path === '/api/admin/link-installation') {
       await ensureRuntimeSchema(env);
       const body = await readJson(request);
-      if (!/^[0-9a-f]{64}$/i.test(body.installation_token || '')) return json({error:'invalid_installation'},400);
+      if (typeof body.installation_token !== "string" || !/^[0-9a-f]{64}$/i.test(body.installation_token || '')) return json({error:'invalid_installation'},400);
       const installed = await env.DB.prepare('SELECT * FROM installations WHERE token_hash=?').bind(await sha256(body.installation_token)).first();
       if (!installed) return json({error:'installation_not_found'},404);
       const deviceUser = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(installed.user_id).first();
       if (!deviceUser) return json({error:'installation_not_found'},404);
-      if (deviceUser.id === actor.id) return json({ok:true});
+      if (deviceUser.id === actor.id) return json({ok:true,user_id:actor.id});
       if (!ownsPanel(actor,env) || normalizePhone(deviceUser.reported_phone || deviceUser.phone_e164) !== actor.phone_e164)
         return json({error:'account_mismatch'},403);
-      if (deviceUser.role !== 'user' || deviceUser.telegram_id || deviceUser.status !== 'active')
+      if (deviceUser.role !== 'user' || deviceUser.telegram_id || effectiveStatus(deviceUser) !== 'active')
         return json({error:'link_not_allowed'},403);
+      if ((actor.reported_telegram_id && deviceUser.reported_telegram_id && actor.reported_telegram_id !== deviceUser.reported_telegram_id) ||
+          (await policyForUser(env,deviceUser)).blocked) return json({error:'link_not_allowed'},403);
       await env.DB.batch([
         env.DB.prepare(`UPDATE users SET username=COALESCE(?,username),display_name=COALESCE(?,display_name),
-          reported_telegram_id=?,last_ip=?,country=?,city=?,region=?,network_name=?,asn=?,colo=?,timezone=?,
+          reported_telegram_id=COALESCE(?,reported_telegram_id),last_ip=?,country=?,city=?,region=?,network_name=?,asn=?,colo=?,timezone=?,
           app_version=?,app_build=?,last_seen_at=?,updated_at=datetime('now') WHERE id=?`)
           .bind(deviceUser.username,deviceUser.display_name,deviceUser.reported_telegram_id,deviceUser.last_ip,
             deviceUser.country,deviceUser.city,deviceUser.region,deviceUser.network_name,deviceUser.asn,
             deviceUser.colo,deviceUser.timezone,deviceUser.app_version,deviceUser.app_build,deviceUser.last_seen_at,actor.id),
         env.DB.prepare('UPDATE installations SET user_id=? WHERE id=?').bind(actor.id,installed.id),
+        env.DB.prepare("UPDATE users SET linked_to=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM installations WHERE user_id=?)").bind(String(actor.id),deviceUser.id,deviceUser.id),
         auditStatement(env,actor.id,actor.id,'installation.linked',{source_id:deviceUser.id})
       ]);
-      return json({ok:true});
+      return json({ok:true,user_id:actor.id});
     }
     if (request.method === 'GET' && path === '/api/admin/audit') return listAudit(env);
     const match = path.match(/^\/api\/admin\/users\/(\d+)(?:\/(status|features|role))?$/);
@@ -99,7 +104,7 @@ async function adminLogin(request, env) {
     const credential = await env.DB.prepare('SELECT password_hash FROM admin_credentials WHERE user_id=?').bind(user.id).first();
     valid = Boolean(credential && await verifyPassword(body.password || '', credential.password_hash));
   }
-  if (!valid || !user || effectiveBan(user) || (!isOwner && (user.status === 'restricted' || (await policyForUser(env,user)).blocked))) {
+  if (!valid || !user || effectiveBan(user) || (!isOwner && (effectiveStatus(user) === 'restricted' || (await policyForUser(env,user)).blocked))) {
     await delay(350);
     return json({ error: 'invalid_credentials' }, 401);
   }
@@ -111,8 +116,10 @@ async function adminLogin(request, env) {
 }
 
 async function adminLogout(request, env) {
-  const token = cookieValue(request, 'eyegram_admin');
-  if (token) await env.DB.prepare('UPDATE sessions SET revoked_at=datetime(\'now\') WHERE token_hash=?').bind(await sha256(token)).run();
+  const tokens = new Set([bearer(request),cookieValue(request,'eyegram_admin')].filter(Boolean));
+  for (const token of tokens) {
+    await env.DB.prepare("UPDATE sessions SET revoked_at=datetime('now') WHERE token_hash=? AND kind='admin'").bind(await sha256(token)).run();
+  }
   return json({ ok: true }, 200, { 'Set-Cookie': cookie('eyegram_admin', '', 0) });
 }
 
@@ -120,37 +127,49 @@ async function telegramLogin(request, env) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ error: 'telegram_login_not_configured' }, 503);
   const body = await readJson(request);
   if (!await verifyTelegramLogin(body, env.TELEGRAM_BOT_TOKEN)) return json({ error: 'invalid_telegram_signature' }, 401);
+  await ensureRuntimeSchema(env);
+  const now = Math.floor(Date.now()/1000);
+  await env.DB.prepare('DELETE FROM telegram_receipts WHERE expires < ?').bind(now).run();
+  const receipt = await env.DB.prepare('INSERT INTO telegram_receipts(signature,expires) VALUES(?,?) ON CONFLICT DO NOTHING RETURNING expires')
+    .bind(body.hash.toLowerCase(),Number(body.auth_date)+300).first();
+  if (!receipt) return json({error:'telegram_login_replayed'},401);
   const telegramId = String(body.id || '');
   const user = await env.DB.prepare(`INSERT INTO users(telegram_id,username,display_name,last_seen_at)
     VALUES(?,?,?,datetime('now')) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,
     display_name=excluded.display_name,last_seen_at=datetime('now'),updated_at=datetime('now') RETURNING *`)
     .bind(telegramId, body.username || null, [body.first_name, body.last_name].filter(Boolean).join(' ') || null).first();
   if (effectiveBan(user)) return json({ error: 'banned', reason: user.ban_reason, expires_at: user.ban_expires_at }, 403);
+  const policy = await policyForUser(env,user);
+  if (policy.blocked) return json({error:'access_disabled'},403);
   const token = randomToken();
   await createSession(env, user.id, token, 'app', request);
-  return json({ token, user: publicUser(user), policy: await policyForUser(env, user) });
+  return json({ token, user: publicUser(user), policy });
 }
 
 async function getPolicy(request, env) {
   const user = await requireSession(request, env, 'app');
   if (user instanceof Response) return user;
   if (effectiveBan(user)) return json({ error: 'banned', reason: user.ban_reason, expires_at: user.ban_expires_at }, 403);
-  return json(await policyForUser(env, user), 200, { 'Cache-Control': 'private, no-store' });
+  const policy = await policyForUser(env,user);
+  if (policy.blocked) return json({error:'access_disabled'},403);
+  return json(policy, 200, { 'Cache-Control': 'private, no-store' });
 }
 
 async function listUsers(url, env, actor) {
   await ensureRuntimeSchema(env);
   const raw = (url.searchParams.get('q') || '').trim().slice(0,128);
+  const offset = Number(url.searchParams.get("offset") || 0);
+  if (!Number.isSafeInteger(offset) || offset<0) return json({error:"invalid_offset"},400);
   const receipt = /^[№#]\s*(\d+)$/.exec(raw)?.[1] || '';
   const query = /^[+\d ()-]+$/.test(raw) ? raw.replace(/[ ()+-]/g,'') : raw.replace(/^@/,'');
   const like = `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
   const rows = await env.DB.prepare(`SELECT u.*, COUNT(o.feature_key) override_count FROM users u
     LEFT JOIN user_feature_overrides o ON o.user_id=u.id
-    WHERE (?<>'' AND CAST(u.id AS TEXT)=?) OR (?='' AND (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
-    )
+    WHERE u.linked_to IS NULL AND ((?<>'' AND CAST(u.id AS TEXT)=?) OR (?='' AND (?='' OR u.phone_e164 LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR u.telegram_id LIKE ? ESCAPE '\\' OR u.reported_phone LIKE ? ESCAPE '\\' OR u.reported_telegram_id LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\')
+    ))
     GROUP BY u.id ORDER BY CASE WHEN CAST(u.id AS TEXT)=? THEN 0 ELSE 1 END,
-      u.last_seen_at DESC, u.id DESC LIMIT 201`)
-    .bind(receipt,receipt,receipt,query,like,like,like,like,like,like,query).all();
+      u.last_seen_at DESC, u.id DESC LIMIT 201 OFFSET ?`)
+    .bind(receipt,receipt,receipt,query,like,like,like,like,like,like,query,offset).all();
   const truncated = rows.results.length > 200;
   if (truncated) rows.results.pop();
   const users = [];
@@ -174,11 +193,11 @@ async function listUsers(url, env, actor) {
       users.push(item);
     }
   }
-  return json({ users, limit: 200, truncated, device_admin_login:true, supported_features: [...supportedFeatures] });
+  return json({ users, offset, limit: 200, truncated, device_admin_login:true, supported_features: [...supportedFeatures] });
 }
 
 function mutationError(actor, target, env, permission) {
-  if (!target) return json({ error: 'user_not_found' }, 404);
+  if (!target || target.linked_to) return json({ error: 'user_not_found' }, 404);
   if (target.id === actor.id || ownsPanel(target,env)) return json({ error: 'protected_user' }, 403);
   if (target.role !== 'user' && !ownsPanel(actor,env)) return json({ error: 'owner_required' }, 403);
   if (permission === 'features' && actor.role === 'moderator') return json({ error: 'permission_denied' }, 403);
@@ -196,7 +215,7 @@ function auditStatement(env, actor, target, action, details) {
 }
 async function userDetail(env, id) {
   const row = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();
-  if (!row) return json({ error: 'user_not_found' }, 404);
+  if (!row || row.linked_to) return json({ error: 'user_not_found' }, 404);
   const policy = await policyForUser(env, row);
   return json({ user: { ...publicUser(row), features: policy.features }, policy, supported_features: [...supportedFeatures] });
 }
@@ -247,9 +266,9 @@ async function updateRole(request, env, actor, targetId) {
   const body = await readJson(request);
   if (!['user','moderator','admin'].includes(body.role)) return json({error:'invalid_role'},400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
-  if (!target || target.id === actor.id) return json({error:'protected_user'},403);
+  if (!target || target.linked_to || target.id === actor.id) return json({error:'protected_user'},403);
   if (ownsPanel(target,env)) return json({error:"protected_user"},403);
-  if (body.role !== 'user' && (target.status === 'restricted' || (await policyForUser(env,target)).blocked))
+  if (body.role !== 'user' && (effectiveStatus(target) === 'restricted' || (await policyForUser(env,target)).blocked))
     return json({error:'restore_access_first'},409);
   if (body.role !== 'user') {
     if (typeof body.password !== 'string' || body.password.trim().length < 10 || body.password.length > 256)
@@ -277,12 +296,14 @@ async function enrollInstallation(request, env) {
   await ensureRuntimeSchema(env);
   const body = await readJson(request);
   // This is an installation credential, NOT proof of Telegram identity.
+  if (typeof body.installation_id !== 'string' || typeof body.installation_token !== 'string') return json({error:'invalid_installation'},400);
   const id = String(body.installation_id || '');
   const token = String(body.installation_token || '');
   if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(token)) return json({error:'invalid_installation'},400);
   const digest = await sha256(token);
   let registration = await env.DB.prepare('SELECT * FROM installations WHERE id=?').bind(id).first();
   if (registration && !timingSafeEqual(encoder.encode(registration.token_hash),encoder.encode(digest))) return json({error:'installation_conflict'},409);
+  if (body.telegram_id != null && !['string','number'].includes(typeof body.telegram_id)) return json({error:'invalid_telegram_id'},400);
   const tid = String(body.telegram_id ?? '').trim();
   if (tid && !/^[1-9][0-9]{0,19}$/.test(tid)) return json({error:'invalid_telegram_id'},400);
   const phone = normalizePhone(body.phone);
@@ -341,9 +362,10 @@ const schemaPromises = new WeakMap();
 async function ensureRuntimeSchema(env) {
   if (schemaPromises.has(env.DB)) return schemaPromises.get(env.DB);
   const promise = (async () => {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS telegram_receipts(signature TEXT PRIMARY KEY, expires INTEGER NOT NULL)').run();
     const result = await env.DB.prepare('PRAGMA table_info(users)').all();
     const existing = new Set(result.results.map(x=>x.name));
-    for (const name of ['last_ip','country','region','city','timezone','colo','installation_id','last_user_agent','app_version','app_build','reported_phone','reported_telegram_id','asn','network_name']) {
+    for (const name of ['linked_to','last_ip','country','region','city','timezone','colo','installation_id','last_user_agent','app_version','app_build','reported_phone','reported_telegram_id','asn','network_name']) {
       if (!existing.has(name)) await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${name} TEXT`).run();
     }
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS installations (
@@ -378,11 +400,11 @@ function computePolicy(user,rows) {
     features[row.feature_key] = overrideActive ? Boolean(row.enabled) : Boolean(row.default_enabled);
   }
   if (effectiveBan(user)) features['app.access'] = false;
-  if (user.status === 'restricted' || !features['app.access']) {
+  if (effectiveStatus(user) === 'restricted' || !features['app.access']) {
     features['ghost.deleted_messages'] = false;
     features['appearance.premium'] = false;
   }
-  const status = user.status === 'banned' && !effectiveBan(user) ? 'active' : user.status;
+  const status = effectiveStatus(user);
   return { version: 2, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
 }
 
@@ -405,7 +427,7 @@ async function requireSession(request, env, kind) {
   if (!token) return json({ error: 'unauthorized' }, 401);
   const row = await env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
     WHERE s.token_hash=? AND s.kind=? AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')`).bind(await sha256(token), kind).first();
-  if (!row || effectiveBan(row) || (kind === 'admin' && (!['admin', 'moderator'].includes(row.role) || row.status==='restricted' || (await policyForUser(env,row)).blocked))) return json({ error: 'unauthorized' }, 401);
+  if (!row || (kind === 'admin' && (!['admin', 'moderator'].includes(row.role) || effectiveStatus(row) === 'restricted' || (await policyForUser(env,row)).blocked))) return json({ error: 'unauthorized' }, 401);
   return row;
 }
 
@@ -431,9 +453,12 @@ async function hashPassword(password) {
 async function verifyTelegramLogin(data, botToken) {
   const hash = data.hash;
   const authDate = Number(data.auth_date || 0);
-  if (!hash || !authDate || Math.abs(Date.now() / 1000 - authDate) > 300) return false;
+  if (typeof hash !== 'string' || !/^[a-fA-F0-9]{64}$/.test(hash) ||
+      !/^[1-9]\d{0,15}$/.test(String(data.id)) || !Number.isSafeInteger(Number(data.id)) ||
+      !Number.isSafeInteger(authDate) || authDate > Math.floor(Date.now()/1000)+30 || Date.now()/1000-authDate > 300 ||
+      Object.entries(data).some(([k,v])=> !/^[a-z_]+$/.test(k) || !['string','number'].includes(typeof v) || /[\r\n]/.test(String(v)))) return false;
   const check = Object.entries(data).filter(([k, v]) => k !== 'hash' && v !== undefined && v !== null)
-    .sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n');
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${k}=${v}`).join('\n');
   const secret = await crypto.subtle.digest('SHA-256', encoder.encode(botToken));
   const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(check)));
@@ -445,15 +470,18 @@ async function audit(env, actor, target, action, details) {
     .bind(actor, target, action, JSON.stringify(details)).run();
 }
 
-function publicUser(u) { return { identity_verified: Boolean(u.telegram_id), reported_phone: u.reported_phone, reported_telegram_id: u.reported_telegram_id, asn: u.asn, network_name: u.network_name, id: u.id, telegram_id: u.telegram_id, phone: u.phone_e164, username: u.username, display_name: u.display_name, role: u.role, status: u.status, ban_reason: u.ban_reason, ban_expires_at: u.ban_expires_at, created_at: u.created_at, updated_at: u.updated_at, last_seen_at: u.last_seen_at, last_ip: u.last_ip, country: u.country, region: u.region, city: u.city, timezone: u.timezone, colo: u.colo, app_version: u.app_version, app_build: u.app_build, override_count: u.override_count }; }
-function effectiveBan(u) { return u.status === 'banned' && (!u.ban_expires_at || Date.parse(u.ban_expires_at) > Date.now()); }
+function publicUser(u) { return { identity_verified: Boolean(u.telegram_id), reported_phone: u.reported_phone, reported_telegram_id: u.reported_telegram_id, asn: u.asn, network_name: u.network_name, id: u.id, telegram_id: u.telegram_id, phone: u.phone_e164, username: u.username, display_name: u.display_name, role: u.role, status: effectiveStatus(u), ban_reason: effectiveStatus(u)==="active"?null:u.ban_reason, ban_expires_at: effectiveStatus(u)==="active"?null:u.ban_expires_at, created_at: u.created_at, updated_at: u.updated_at, last_seen_at: u.last_seen_at, last_ip: u.last_ip, country: u.country, region: u.region, city: u.city, timezone: u.timezone, colo: u.colo, app_version: u.app_version, app_build: u.app_build, override_count: u.override_count }; }
+function effectiveStatus(u) {
+  return ['restricted','banned'].includes(u.status) && u.ban_expires_at && Date.parse(u.ban_expires_at)<=Date.now() ? 'active' : u.status;
+}
+function effectiveBan(u) { return effectiveStatus(u)==='banned'; }
 function normalizePhone(v) {
   if (typeof v !== 'string') return null;
   const s = v.replace(/[ ()-]/g,'');
   return /^\+[1-9]\d{6,14}$/.test(s) ? s : null;
 }
 function bearer(r) { const h = r.headers.get('Authorization') || ''; return h.startsWith('Bearer ') ? h.slice(7) : null; }
-function cookieValue(r, name) { const match = (r.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`)); return match ? decodeURIComponent(match[1]) : null; }
+function cookieValue(r, name) { const match = (r.headers.get('Cookie') || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`)); try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; } }
 function cookie(name, value, maxAge) { return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`; }
 function randomToken() { const b = crypto.getRandomValues(new Uint8Array(32)); return base64url(b); }
 async function sha256(v) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(v)))].map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -461,21 +489,92 @@ function base64url(bytes) { return btoa(String.fromCharCode(...bytes)).replaceAl
 function fromBase64url(v) { return Uint8Array.from(atob(v.replaceAll('-', '+').replaceAll('_', '/') + '==='.slice((v.length + 3) % 4)), c => c.charCodeAt(0)); }
 function hexBytes(v) { if (!/^[0-9a-f]{64}$/i.test(v)) return new Uint8Array(); return Uint8Array.from(v.match(/../g), x => parseInt(x, 16)); }
 function timingSafeEqual(a, b) { if (a.length !== b.length) return false; let diff = 0; for (let i=0;i<a.length;i++) diff |= a[i] ^ b[i]; return diff === 0; }
-async function readJson(r) { try { return await r.json(); } catch { return {}; } }
+async function readJson(r) { try { const data = await r.json(); return data && typeof data==="object" && !Array.isArray(data) ? data : {}; } catch { return {}; } }
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 function json(body, status=200, headers={}) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff','Cache-Control':'no-store',...headers } }); }
-function html(body) { return new Response(body, { headers: { 'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",'X-Frame-Options':'DENY' } }); }
+function html(body) { return new Response(body, { headers: { 'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",'Cache-Control':'no-store','X-Frame-Options':'DENY' } }); }
 
-function adminPage() { return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>EyeGram Control</title><style>
-:root{color-scheme:dark;font:15px Inter,system-ui;background:#050508;color:#f5f2ff}body{margin:0;background:radial-gradient(circle at 20% 0,#24133d,transparent 42%),#050508}main{max-width:1100px;margin:auto;padding:36px 20px}.card{background:#121018cc;border:1px solid #342747;border-radius:22px;padding:22px;box-shadow:0 20px 70px #0008;margin-bottom:18px}h1{font-size:32px;margin:0 0 8px}input,select,button{background:#0b0910;color:#fff;border:1px solid #443657;border-radius:12px;padding:11px}button{background:#7c3aed;border:0;cursor:pointer}button.danger{background:#7f1d1d}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.hidden{display:none}.user{display:grid;grid-template-columns:1fr auto;gap:14px;border-top:1px solid #2a2233;padding:16px 0}.muted{color:#aaa1b7;font-size:13px}.features{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}label{display:flex;gap:6px;align-items:center}#toast{position:fixed;right:20px;bottom:20px;background:#282030;padding:12px 18px;border-radius:12px}</style></head><body><main>
-<section id="login" class="card"><h1>EyeGram Control</h1><p class="muted">����񭭠� ������ �ࠢ����� ���짮��⥫ﬨ</p><form id="loginForm" class="row"><input name="phone" value="+79933234320" autocomplete="username"><input name="password" type="password" placeholder="��஫�" autocomplete="current-password"><button>����</button></form></section>
-<section id="app" class="hidden"><div class="card"><div class="row"><div><h1>���짮��⥫�</h1><div id="identity" class="muted"></div></div><input id="search" placeholder="ID, username ��� ⥫�䮭"><button id="refresh">��������</button><button id="logout" class="danger">���</button></div></div><div id="users" class="card"></div></section><div id="toast" class="hidden"></div></main><script>
-const featureKeys=['app.access','ghost.deleted_messages','ghost.story_archive','ghost.profile_history','ghost.local_notes','appearance.premium'];
-const q=s=>document.querySelector(s), api=async(path,opt={})=>{let r=await fetch(path,{...opt,headers:{'Content-Type':'application/json',...(opt.headers||{})}});let x=await r.json();if(!r.ok)throw Error(x.error||r.status);return x}, toast=t=>{q('#toast').textContent=t;q('#toast').classList.remove('hidden');setTimeout(()=>q('#toast').classList.add('hidden'),2200)};
-async function boot(){try{let me=await api('/api/admin/me');q('#identity').textContent=me.phone+' � '+me.role;q('#login').classList.add('hidden');q('#app').classList.remove('hidden');load()}catch{}}
-async function load(){let x=await api('/api/admin/users?q='+encodeURIComponent(q('#search').value));q('#users').innerHTML=x.users.map(u=>'<div class="user" data-id="'+u.id+'"><div><b>'+esc(u.display_name||u.username||u.telegram_id||u.phone||'���짮��⥫�')+'</b><div class="muted">'+esc(u.phone||'')+' '+(u.username?'@'+esc(u.username):'')+' � '+u.role+' � '+u.status+'</div><div class="features">'+featureKeys.map(k=>'<label><input type="checkbox" data-feature="'+k+'" checked>'+k+'</label>').join('')+'</div></div><div class="row">'+(u.role==='admin'?'�����':'<select><option value="active">��⨢��</option><option value="restricted">��࠭�祭</option><option value="banned">�������</option></select><button data-save>���࠭���</button>')+'</div></div>').join('')||'<p class="muted">���짮��⥫� �� �������</p>'}
-q('#users').querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{let el=b.closest('.user'),id=el.dataset.id,status=el.querySelector('select').value;await api('/api/admin/users/'+id+'/status',{method:'PATCH',body:JSON.stringify({status})});let features={};el.querySelectorAll('[data-feature]').forEach(c=>features[c.dataset.feature]=c.checked);await api('/api/admin/users/'+id+'/features',{method:'PATCH',body:JSON.stringify({features})});toast('����ன�� ��࠭���');load()})}
-q('#loginForm').onsubmit=async e=>{e.preventDefault();let f=new FormData(e.target);try{await api('/api/admin/login',{method:'POST',body:JSON.stringify(Object.fromEntries(f))});boot()}catch{toast('������ �����')}};q('#refresh').onclick=load;q('#search').oninput=()=>{clearTimeout(window.st);window.st=setTimeout(load,250)};q('#logout').onclick=async()=>{await api('/api/admin/logout',{method:'POST'});location.reload()};function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}boot();
-</script></body></html>`; }
-
-
+function adminPage() { return `<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>EyeGram Admin</title>
+<style>
+body{background:#09090e;color:#f1efff;font:16px system-ui;max-width:880px;margin:auto;padding:20px}
+article,form{padding:16px;background:#191821;border:1px solid #38334c;border-radius:18px;margin-bottom:12px;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit;background:#302949;border:0;border-radius:10px;padding:10px;margin:4px;max-width:90%}
+button{cursor:pointer}button:disabled{opacity:.55}p{color:#c2bcd8}output{display:block;margin:12px;color:#ccafff}
+</style><h1>EyeGram Admin</h1>
+<form id="login" hidden><input type="tel" autocomplete="username" placeholder="Телефон" required>
+<input type="password" autocomplete="current-password" placeholder="Пароль" required><button>Войти</button></form>
+<form id="tools" hidden><input type="search" placeholder="Имя, телефон, ID, №"><button>Найти</button>
+<button type="button" id="logout">Выйти</button></form><output id="message"></output>
+<main></main><script>
+const get=s=>document.querySelector(s), login=get('#login'), tools=get('#tools'), main=get('main'), message=get('output');
+let offset=0, query='';
+function clearPanel(){
+  main.replaceChildren(); tools.reset(); tools.hidden=true; login.hidden=false; query=''; offset=0;
+}
+async function api(path,method='GET',body){
+  const r=await fetch('/api/admin/'+path,{method,cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(r.status===401) clearPanel();
+  if(!r.ok) throw Error(r.status===401?'Проверьте доступ и войдите снова':'Ошибка сервера '+r.status);
+  return r.json();
+}
+async function run(task){
+  document.body.inert=true;
+  message.textContent='Загрузка…';
+  try { await task(); }
+  catch(e){ message.textContent=e.message; }
+  finally { document.body.inert=false; }
+}
+function add(parent,tag,label,action){
+  const el=document.createElement(tag);
+  el.textContent=label;
+  if(action) el.onclick=()=>run(action);
+  parent.append(el);
+  return el;
+}
+async function change(u,field,value,label){
+  if(!confirm(label+' · №'+u.id+'?')) {message.textContent='Отменено';return;}
+  const path='users/'+u.id, status=field==='status';
+  let result='Изменение не подтверждено';
+  try {
+    await api(path+(status?'/status':'/features'),'PATCH',status?{status:value}:{features:{[field]:value}});
+    const fresh=(await api(path)).user;
+    if((status?fresh.status:fresh.features[field])===value) result='Подтверждено · №'+u.id;
+  } finally { if(!tools.hidden) await load(offset,result); }
+}
+async function load(page,notice){
+  main.replaceChildren();
+  const data=await api('users?q='+encodeURIComponent(query)+'&offset='+page);
+  offset=page; tools.hidden=false; login.hidden=true;
+  message.textContent=notice || (data.users.length?'Показано '+data.users.length+' · с позиции '+(page+1):'Никого не найдено');
+  for(const u of data.users){
+    const card=add(main,'article','');
+    add(card,'strong','№'+u.id+' · '+(u.display_name||'Без имени')+(u.username?' @'+u.username:''));
+    add(card,'p',[u.role,u.status,u.last_seen_at].filter(Boolean).join(' · '));
+    add(card,'p','Telegram ID '+(u.telegram_id||u.reported_telegram_id||'—')+(u.identity_verified?' ✓':' (не подтверждён)')+' · '+(u.phone||u.reported_phone||'нет номера'));
+    if(u.can_change_status) for(const [v,label] of Object.entries({active:'Активировать',restricted:'Ограничить',banned:'Заблокировать'})){
+      if(u.status!==v) add(card,'button',label,()=>change(u,'status',v,label));
+    }
+    const row=add(card,'div','');
+    for(const k of data.supported_features){
+      const label=({'app.access':'Приложение','ghost.deleted_messages':'Удалённые сообщения','appearance.premium':'Оформление'})[k]||k;
+      const value=u.features[k];
+      const btn=add(row,'button',label+(value?' · вкл':' · выкл'),()=>change(u,k,!value,(value?'Отключить ':'Включить ')+label));
+      btn.disabled=!u.can_change_features||typeof value!=='boolean'||u.status==='banned'||(k!=='app.access'&&(u.status!=='active'||!u.features['app.access']));
+    }
+  }
+  if(page) add(main,'button','Назад',()=>load(Math.max(0,page-data.limit)));
+  if(data.truncated) add(main,'button','Далее',()=>load(page+data.limit));
+}
+login.onsubmit=e=>{
+  e.preventDefault();
+  const body={phone:login.elements[0].value,password:login.elements[1].value};
+  login.reset();
+  run(async()=>{await api('login','POST',body);tools.hidden=false;login.hidden=true;await load(0)});
+};
+tools.onsubmit=e=>{e.preventDefault();query=tools.elements[0].value;run(()=>load(0))};
+get('#logout').onclick=()=>run(async()=>{
+  clearPanel();await api('logout','POST');message.textContent='Сеанс завершён';
+});
+run(async()=>{login.hidden=false;await load(0)});
+</script></html>`; }

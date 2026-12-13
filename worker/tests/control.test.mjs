@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { randomBytes, randomUUID, pbkdf2Sync } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, pbkdf2Sync } from 'node:crypto';
 import worker from '../src/worker.js';
 
 class D1 {
@@ -288,4 +288,76 @@ test('admin list action availability matches server authorization and protects o
   assert.equal(subject.can_change_role,false);
   assert.equal(subject.can_change_features,false);
   assert.equal(rows.find(x=>x.id===self.id).can_change_status,false);
+});
+
+test('logout revokes both admin credentials and tolerates malformed cookies',async()=>{
+  const env=setup(),a=await owner(env),b=await owner(env);
+  assert.equal((await call(env,'/api/admin/logout',{method:'POST',token:a,headers:{Cookie:'eyegram_admin='+b}})).status,200);
+  for(const token of [a,b]) assert.equal((await call(env,'/api/admin/me',{token})).status,401);
+  assert.equal((await call(env,'/api/admin/me',{headers:{Cookie:'eyegram_admin=%GG'}})).status,401);
+});
+test('invalid bodies and foreign origins fail closed',async()=>{
+  const env=setup();
+  for(const body of [null,[],true]) assert.equal((await call(env,'/api/admin/login',{method:'POST',body})).status,401);
+  assert.equal((await call(env,'/api/admin/logout',{method:'POST',headers:{Origin:'https://different.test'}})).status,403);
+});
+function signed(env,fields={}){
+  const body={id:987654,auth_date:Math.floor(Date.now()/1000),first_name:'Alice',...fields};
+  const secret=createHash('sha256').update(env.TELEGRAM_BOT_TOKEN).digest();
+  body.hash=createHmac('sha256',secret).update(Object.keys(body).sort().map(k=>k+'='+body[k]).join('\n')).digest('hex');
+  return body;
+}
+test('signed web login validates identity, freshness, signature and single use',async()=>{
+  const env=setup();env.TELEGRAM_BOT_TOKEN=randomBytes(32).toString('hex');
+  const login=body=>call(env,'/api/auth/telegram',{method:'POST',body});
+  const body=signed(env);
+  for(const bad of [signed(env,{id:0}),signed(env,{auth_date:body.auth_date+100}),signed(env,{auth_date:body.auth_date-500}),{...body,id:123}])
+    assert.equal((await login(bad)).status,401);
+  const result=await login(body);assert.equal(result.status,200);
+  assert.equal((await login({...body,hash:body.hash.toUpperCase()})).status,401);
+  const token=result.json.token;
+  await call(env,'/api/admin/logout',{method:'POST',token});
+  assert.equal((await call(env,'/api/v1/policy',{token})).status,200);
+  const admin=await owner(env);
+  const r=await call(env,'/api/admin/users/'+result.json.user.id+'/features',{method:'PATCH',token:admin,body:{features:{'app.access':false}}});
+  assert.equal(r.status,200);
+  assert.equal((await call(env,'/api/v1/policy',{token})).status,403);
+  assert.equal((await login(signed(env,{username:'alice'}))).status,403);
+});
+test('expired restriction is cleared consistently in detail, list and heartbeat',async()=>{
+  const env=setup(),token=await owner(env),d=await enroll(env);
+  env.DB.sql.prepare("UPDATE users SET status='restricted',ban_reason='old',ban_expires_at=? WHERE id=?").run(new Date(Date.now()-1000).toISOString(),d.user.id);
+  const list=await call(env,'/api/admin/users?q=Alice',{token});
+  const detail=await call(env,'/api/admin/users/'+d.user.id,{token});
+  const ping=await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{}});
+  for(const u of [list.json.users[0],detail.json.user,ping.json.policy.user]){
+    assert.equal(u.status,'active');assert.equal(u.ban_reason,null);
+  }
+  assert.deepEqual(list.json.users[0].features,ping.json.policy.features);
+});
+test('owner link returns canonical receipt and retires source row',async()=>{
+  const env=setup(),token=await owner(env),d=await enroll(env,{phone:env.ADMIN_PHONE});
+  const link=await call(env,'/api/admin/link-installation',{method:'POST',token,body:{installation_token:d.key}});
+  const ping=await call(env,'/api/v2/heartbeat',{method:'POST',token:d.key,body:{}});
+  assert.equal(link.json.user_id,ping.json.policy.user.id);
+  assert.notEqual(link.json.user_id,d.user.id);
+  assert.equal((await call(env,'/api/admin/users',{token})).json.users.length,1);
+  assert.equal((await call(env,'/api/admin/users/'+d.user.id,{token})).status,404);
+});
+test('admin pagination continues after row 200',async()=>{
+  const env=setup(),token=await owner(env);
+  for(let i=0;i<201;i++) env.DB.sql.prepare('INSERT INTO users(display_name) VALUES(?)').run('Page'+i);
+  const page=n=>call(env,'/api/admin/users?q=Page&offset='+n,{token});
+  const a=(await page(0)).json,b=(await page(200)).json;
+  assert.equal(a.truncated,true);assert.equal(b.truncated,false);
+  assert.equal(new Set([...a.users,...b.users].map(x=>x.id)).size,201);
+  assert.equal((await page(-1)).status,400);
+});
+test('web panel script parses and renders untrusted fields as text',async()=>{
+  const page=await worker.fetch(new Request('https://control.test/admin'),setup());
+  const html=await page.text();
+  assert.equal(page.headers.get('cache-control'),'no-store');
+  assert.doesNotThrow(()=>new Function(html.split('<script>')[1].split('</script>')[0]));
+  assert.doesNotMatch(html,/innerHTML|�/);
+  assert.match(html,/data.supported_features/);
 });
