@@ -126,7 +126,14 @@ admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
             title: { "EyeGram Admin" },
             isVisible: { context in eyeGramIsAdmin(context: context) },
             action: { _, navigationController in
-                navigationController?.pushViewController(EyeGramAdminViewController(), animated: true)
+                let controller = EyeGramAdminViewController()
+                let adminNavigationController = UINavigationController(rootViewController: controller)
+                adminNavigationController.modalPresentationStyle = .pageSheet
+                if let sheet = adminNavigationController.sheetPresentationController {
+                    sheet.detents = [.large()]
+                    sheet.prefersGrabberVisible = true
+                }
+                navigationController?.present(adminNavigationController, animated: true)
             }
         ), order: 1)
 
@@ -232,7 +239,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=110", "--configuration=release_arm64"]
+           "--buildNumber=111", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -249,7 +256,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build110-ARM64.ipa"
+    target = out / "EyeGram-13.0-build111-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
