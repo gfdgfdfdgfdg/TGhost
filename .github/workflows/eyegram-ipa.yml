@@ -14,6 +14,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check native policy and admin controller types before heavy dependencies
+        run: |
+          python3 -m py_compile migration/telegram-ios/build_candidate.py
+          sed '/^import GGCore$/d' migration/telegram-ios/EyeGramAdminController.swift > "$RUNNER_TEMP/Controller.swift"
+          cat > "$RUNNER_TEMP/Interfaces.swift" <<'SWIFT'
+          func eyeGramRefreshMenu() {}
+          enum EyeGramFeaturePolicy { static func set(deleted: Bool, appearance: Bool) {} }
+          SWIFT
+          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
       - name: Fetch pinned Ghostgram source
         uses: actions/checkout@v4
         with:
@@ -75,13 +84,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build115-ARM64.ipa -out EyeGram115.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram115.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build116-ARM64.ipa -out EyeGram116.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram116.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram115-encrypted
+          name: EyeGram116-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram115.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram116.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7

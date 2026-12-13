@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import GGCore
 
 private let eyeGramAdminBaseURL = URL(string: "https://eyegram-control.fun-pay-traikmen.workers.dev")!
 private let eyeGramFeatures = [
@@ -13,7 +14,12 @@ private let eyeGramFeatures = [
 
 final class EyeGramAdminAPI {
     static let shared = EyeGramAdminAPI()
-    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    private var session = URLSession(configuration: .ephemeral)
+    func reset() {
+        session.invalidateAndCancel()
+        session = URLSession(configuration: .ephemeral)
+    }
+    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, bearer: String? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard let url = URL(string: eyeGramAdminBaseURL.absoluteString + "/" + path) else {
             DispatchQueue.main.async { completion(.failure(NSError(domain: "EyeGramAdmin", code: -2, userInfo: [NSLocalizedDescriptionKey: "invalid_url"]))) }
             return
@@ -23,9 +29,11 @@ final class EyeGramAdminAPI {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-115", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-116", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        if let token = bearer { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        let activeSession = session
+        activeSession.dataTask(with: request) { data, response, error in
             var result: Result<[String: Any], Error>
             if let error { result = .failure(error) }
             else if let http = response as? HTTPURLResponse, let data, (200..<300).contains(http.statusCode),
@@ -35,7 +43,8 @@ final class EyeGramAdminAPI {
                 if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { message = json["error"] as? String ?? message }
                 result = .failure(NSError(domain: "EyeGramAdmin", code: (response as? HTTPURLResponse)?.statusCode ?? -1, userInfo: [NSLocalizedDescriptionKey: message]))
             }
-            DispatchQueue.main.async { completion(result) }
+            let reply = result
+            DispatchQueue.main.async { if self.session === activeSession { completion(reply) } }
         }.resume()
     }
 }
@@ -75,6 +84,7 @@ func eyeGramHeartbeat(phone: String, telegramId: String, username: String?, name
 
 final class EyeGramAdminViewController: UITableViewController, UISearchResultsUpdating {
     private var users: [[String: Any]] = []
+    var accountPhone = ""
     var syncProfile: ((@escaping (String) -> Void) -> Void)?
     private var generation = 0
     private var rights = Set<String>()
@@ -122,8 +132,9 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         alert.addTextField { $0.placeholder = "Пароль"; $0.isSecureTextEntry = true; $0.textContentType = .password }
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.dismiss(animated: true) })
         alert.addAction(UIAlertAction(title: "Войти", style: .default) { [weak self, weak alert] _ in
+            guard let phone = self?.accountPhone, !phone.isEmpty else { self?.showError("Номер Telegram ещё не загружен"); return }
             let password = alert?.textFields?.first?.text ?? ""
-            EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: ["phone": "+79933234320", "password": password]) { result in
+            EyeGramAdminAPI.shared.request("api/admin/login", method: "POST", body: ["phone": "+" + phone, "password": password]) { result in
                 if case .success = result { self?.loadUsers() } else { self?.login("Неверный пароль") }
             }
         })
@@ -221,7 +232,7 @@ final class EyeGramUserAdminController: UITableViewController {
     private var userId: Int { user["id"] as? Int ?? 0 }
 
     override func numberOfSections(in tableView: UITableView) -> Int { 4 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 10 : (section == 3 ? eyeGramFeatures.count : 1) }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 11 : (section == 3 ? eyeGramFeatures.count : 1) }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         ["Профиль и сеть", "Состояние аккаунта", "Роль и права", "Доступные функции"][section]
     }
@@ -233,6 +244,7 @@ final class EyeGramUserAdminController: UITableViewController {
                 ("Телефон", user["phone"] as? String ?? user["reported_phone"] as? String ?? "—"),
                 ("ID со слов клиента", user["reported_telegram_id"] as? String ?? "—"),
                 ("Первый вход", user["created_at"] as? String ?? "—"),
+                ("Сборка EyeGram", user["app_build"] as? String ?? "Нет данных"),
                 ("Оператор", user["network_name"] as? String ?? "—"),
                 ("Telegram ID", user["telegram_id"] as? String ?? "—"),
                 ("IP-адрес", user["last_ip"] as? String ?? "—"),
@@ -259,6 +271,8 @@ final class EyeGramUserAdminController: UITableViewController {
             return cell
         }
         let toggle = UISwitch()
+        let status = user["status"] as? String
+        toggle.isEnabled = status != "banned" && (feature.0 == "app.access" || (status == "active" && (user["features"] as? [String: Any])?["app.access"] as? Bool == true))
         toggle.onTintColor = .systemPurple
         toggle.isOn = enabled
         toggle.accessibilityIdentifier = feature.0
@@ -273,7 +287,7 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func chooseStatus() {
-        let sheet = UIAlertController(title: "Статус пользователя", message: nil, preferredStyle: .alert)
+        let sheet = UIAlertController(title: "Статус пользователя", message: "Ограничение отключает сохранение удалённых сообщений и оформление. Блокировка закрывает интерфейс EyeGram с версии 116.", preferredStyle: .alert)
         [("active", "Активен"), ("restricted", "Ограничен"), ("banned", "Заблокирован")].forEach { value, title in
             sheet.addAction(UIAlertAction(title: title, style: value == "banned" ? .destructive : .default) { [weak self] _ in
                 self?.update("status", value: value, body: ["status": value])
@@ -283,7 +297,7 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func chooseRole() {
-        let sheet = UIAlertController(title: "Роль пользователя", message: "Только владелец назначает администраторов", preferredStyle: .alert)
+        let sheet = UIAlertController(title: "Роль пользователя", message: "Сначала активируйте аккаунт и разрешите доступ. Назначение доступно владельцу.", preferredStyle: .alert)
         [("user", "Пользователь"), ("moderator", "Модератор"), ("admin", "Администратор")].forEach { value, title in
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 if value == "user" { self?.update("role", value: value, body: ["role": value]) } else { self?.rolePassword(value) }
@@ -337,11 +351,18 @@ final class EyeGramUserAdminController: UITableViewController {
                     screen.tableView.reloadData()
                     let fields = route == "features" ? fresh["features"] as? [String: Any] : fresh
                     if case .success = result, let actual = fields?[field] as? NSObject, expected.isEqual(actual) {
-                        screen.navigationItem.prompt = "Сохранено и проверено"
+                        let build = Int(fresh["app_build"] as? String ?? "") ?? 0
+                        screen.navigationItem.prompt = build < 116 ? "Сохранено · нужен клиент 116+" : "Сохранено на сервере"
                         return
                     }
                 }
-                if case let .failure(error) = result { screen.showError(error.localizedDescription) }
+                if case let .failure(error) = result {
+                    let messages = ["restore_access_first":"Сначала снимите блокировку, выберите «Активен» и разрешите доступ к приложению.",
+                                    "phone_or_password_required":"Нужны номер в профиле и пароль минимум из 10 символов.",
+                                    "phone_already_assigned":"Номер уже принадлежит другой записи. Проверьте карточку.",
+                                    "owner_required":"Изменять роли может только владелец."]
+                    screen.showError(messages[error.localizedDescription] ?? error.localizedDescription)
+                }
                 else { screen.showError("Не удалось подтвердить состояние. Обновите список.") }
             }
         }
@@ -350,5 +371,146 @@ final class EyeGramUserAdminController: UITableViewController {
     private func showError(_ text: String) {
         let alert = UIAlertController(title: "Ошибка", message: text, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default)); present(alert, animated: true)
+    }
+}
+
+@MainActor
+public final class EyeGramAccess: NSObject {
+    public static let shared = EyeGramAccess()
+    private var id = ""
+    private var generation = 0
+    private var busy = false
+    private var timer: Timer?
+    private var cover: UIWindow?
+    private weak var host: UIWindow?
+    private let status = UILabel()
+    private var validUntil: TimeInterval = 0
+    private var locked = false
+    private override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    public func activate(_ account: String?, window: UIWindow?) {
+        generation += 1
+        busy = false
+        timer?.invalidate()
+        cover?.isHidden = true
+        cover = nil
+        host = window
+        id = account ?? ""
+        EyeGramAdminAPI.shared.reset()
+        validUntil = 0
+        locked = false
+        EyeGramFeaturePolicy.set(deleted: false, appearance: false)
+        guard !id.isEmpty else { return }
+        show("Проверка доступа…")
+        foreground()
+    }
+
+    @objc private func background() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func foreground() {
+        guard !id.isEmpty else { return }
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(timeInterval: 15, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        if ProcessInfo.processInfo.systemUptime >= validUntil { show(locked ? "Доступ к EyeGram закрыт" : "Проверка доступа…") }
+        tick()
+    }
+
+    @objc private func tick() {
+        guard !id.isEmpty, !busy else { return }
+        if locked && cover == nil { show("Доступ к EyeGram закрыт") }
+        if !locked && ProcessInfo.processInfo.systemUptime >= validUntil { show("Проверка доступа…") }
+        busy = true
+        let requestGeneration = generation
+        let defaults = UserDefaults.standard
+        let key = "EyeGram.Installation." + id
+        let device = defaults.string(forKey: key) ?? UUID().uuidString
+        let token = defaults.string(forKey: key + ".token") ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        defaults.set(device, forKey: key)
+        defaults.set(token, forKey: key + ".token")
+        let info: [String: Any] = ["build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "116",
+                                   "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]
+        let finish: (Result<[String: Any], Error>) -> Void = { [weak self] result in
+            guard let self = self, requestGeneration == self.generation else { return }
+            self.busy = false
+            guard case let .success(reply) = result, reply["ok"] as? Bool == true,
+                  let policy = reply["policy"] as? [String: Any], policy["version"] as? Int == 2,
+                  let user = policy["user"] as? [String: Any],
+                  let flags = policy["features"] as? [String: Any],
+                  let access = flags["app.access"] as? Bool, let blocked = policy["blocked"] as? Bool else {
+                if ProcessInfo.processInfo.systemUptime >= self.validUntil {
+                    self.show(self.locked ? "Доступ к EyeGram закрыт" : "Не удалось проверить доступ. Проверьте интернет.")
+                }
+                return
+            }
+            self.locked = !access || blocked || user["status"] as? String == "banned"
+            self.validUntil = ProcessInfo.processInfo.systemUptime + 90
+            let full = !self.locked && user["status"] as? String == "active"
+            EyeGramFeaturePolicy.set(deleted: full && flags["ghost.deleted_messages"] as? Bool == true,
+                                     appearance: full && flags["appearance.premium"] as? Bool == true)
+            let role = user["role"] as? String ?? "user"
+            let elevated = full && (role == "admin" || role == "moderator")
+            let roleKey = "EyeGram.Admin." + self.id
+            if defaults.bool(forKey: roleKey) != elevated {
+                defaults.set(elevated, forKey: roleKey)
+                if !elevated { EyeGramAdminAPI.shared.reset() }
+                eyeGramRefreshMenu()
+            }
+            if self.locked {
+                self.show("Доступ к EyeGram закрыт администратором")
+            } else {
+                self.cover?.isHidden = true
+                self.cover = nil
+            }
+        }
+        EyeGramAdminAPI.shared.request("api/v2/heartbeat", method: "POST", body: info, bearer: token) { [weak self] response in
+            guard self?.generation == requestGeneration else { return }
+            if case let .failure(error) = response, (error as NSError).code == 401 {
+                var record = info
+                record["installation_id"] = device
+                record["installation_token"] = token
+                EyeGramAdminAPI.shared.request("api/v2/installations", method: "POST", body: record, completion: finish)
+            } else { finish(response) }
+        }
+    }
+
+    @objc private func retry() { tick() }
+
+    private func show(_ message: String) {
+        status.text = message
+        guard cover == nil else { return }
+        guard let scene = host?.windowScene else { return }
+        let overlay = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        root.view.backgroundColor = .black
+        status.textColor = .white
+        status.numberOfLines = 0
+        status.font = .preferredFont(forTextStyle: .headline)
+        status.textAlignment = .center
+        let button = UIButton(type: .system)
+        button.setTitle("Проверить снова", for: .normal)
+        button.tintColor = .systemPurple
+        button.addTarget(self, action: #selector(retry), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [status, button])
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: root.view.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: root.view.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(equalTo: root.view.trailingAnchor, constant: -32)
+        ])
+        host?.endEditing(true)
+        overlay.rootViewController = root
+        overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 100)
+        cover = overlay
+        overlay.isHidden = false
     }
 }

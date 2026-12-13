@@ -84,6 +84,14 @@ fallback_helper = '''private func ghostgramSharedContainerURL(appGroupName: Stri
 '''
 app_delegate = app_delegate.replace(container_lookup, "ghostgramSharedContainerURL(appGroupName: appGroupName)")
 app_delegate = app_delegate.replace(fallback_helper_anchor, fallback_helper + fallback_helper_anchor, 1)
+access_anchor = "            self.contextValue = context\n"
+assert app_delegate.count(access_anchor) == 1
+app_delegate = "import GGSettingsUI\n" + app_delegate.replace(access_anchor, access_anchor + """
+            let eyeGramAccountId = context.map { String($0.context.account.peerId.id._internalGetInt64Value()) }
+            DispatchQueue.main.async { [weak self] in
+                EyeGramAccess.shared.activate(eyeGramAccountId, window: self?.window)
+            }
+""")
 app_delegate_path.write_text(app_delegate)
 
 # Make the already-implemented Ghostgram feature suite prominent in Telegram Settings.
@@ -98,6 +106,8 @@ import Postbox
 import TelegramCore
 
 private var eyeGramAdminVisibility: [PeerId: Bool] = [:]
+private var eyeGramPhones: [PeerId: String] = [:]
+func eyeGramRefreshMenu() { GGSettingsTabHooks.invalidate() }
 private var eyeGramAdminVisibilityLoading = Set<PeerId>()
 
 func eyeGramSyncProfile(context: AccountContext, link: Bool, done: @escaping (String) -> Void) {
@@ -114,13 +124,15 @@ func eyeGramSyncProfile(context: AccountContext, link: Bool, done: @escaping (St
 
 private func eyeGramIsAdmin(context: AccountContext) -> Bool {
     let peerId = context.account.peerId
-    if let cached = eyeGramAdminVisibility[peerId] { return cached }
+    let key = "EyeGram.Admin." + String(peerId.id._internalGetInt64Value())
+    if let cached = eyeGramAdminVisibility[peerId] { return cached || UserDefaults.standard.bool(forKey: key) }
     if !eyeGramAdminVisibilityLoading.contains(peerId) {
         eyeGramAdminVisibilityLoading.insert(peerId)
         let _ = (context.account.postbox.transaction { transaction -> TelegramUser? in
             return transaction.getPeer(peerId) as? TelegramUser
         } |> deliverOnMainQueue).start(next: { accountUser in
             let normalized = accountUser?.phone?.filter({ $0.isNumber }) ?? ""
+            eyeGramPhones[peerId] = normalized
             eyeGramAdminVisibility[peerId] = normalized == "79933234320"
             eyeGramAdminVisibilityLoading.remove(peerId)
 
@@ -196,6 +208,7 @@ admin_registration = """        GGMenuRegistry.register(section: GGMenuSectionDe
                     kind: .action({ menuContext in
                         let admin = EyeGramAdminViewController()
                         let context = menuContext.context
+                        admin.accountPhone = eyeGramPhones[context.account.peerId] ?? ""
                         admin.syncProfile = { done in eyeGramSyncProfile(context: context, link: true, done: done) }
                         let native = UINavigationController(rootViewController: admin)
                         native.modalPresentationStyle = .pageSheet
@@ -209,6 +222,39 @@ settings_ui = settings_ui.replace("placement: .ownSectionAfterMyProfile,", "plac
 settings_ui = settings_ui.replace("return GGStrings.Menu.title", "return \"EyeGram функции\"", 1)
 assert "return \"EyeGram функции\"" in settings_ui, "Ghost settings entry patch did not apply"
 settings_ui_path.write_text(settings_ui)
+
+# Apply the two supported feature gates at the registry, including reads by the capture and theme modules.
+registry = source / "Ghostgram/GGCore/Sources/Settings/GGSetting.swift"
+setting = registry.read_text()
+for signature, guard in [
+    ("public var value: Value {", "if EyeGramFeaturePolicy.denies(self.key) { return self.defaultValue }"),
+    ("public func value(for account: GGAccountID) -> Value {", "if EyeGramFeaturePolicy.denies(self.key) { return self.defaultValue }"),
+    ("public func set(_ value: Value) {", "if EyeGramFeaturePolicy.denies(self.key) { return }"),
+    ("public func set(_ value: Value, for account: GGAccountID) {", "if EyeGramFeaturePolicy.denies(self.key) { return }")
+]:
+    assert setting.count(signature) == 1, signature
+    setting = setting.replace(signature, signature + "\n        " + guard)
+registry.write_text(setting + """
+public enum EyeGramFeaturePolicy {
+    private static let lock = NSLock()
+    private static var mask = 3
+    public static func set(deleted: Bool, appearance: Bool) {
+        let next = (deleted ? 1 : 0) | (appearance ? 2 : 0)
+        lock.lock()
+        let changed = mask != next
+        mask = next
+        lock.unlock()
+        if changed { GGSettingsStore.shared.bumpRevision() }
+    }
+    static func denies(_ key: String) -> Bool {
+        let bit = key.hasPrefix("antiDelete.") ? 1 : (key.hasPrefix("appearance.") ? 2 : 0)
+        if bit == 0 { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return (mask & bit) == 0
+    }
+}
+""")
 
 # Copy the audited native administrator screens into the upstream module.
 admin_native_source = root / "migration/telegram-ios/EyeGramAdminController.swift"
@@ -312,7 +358,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=115", "--configuration=release_arm64"]
+           "--buildNumber=116", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -329,7 +375,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build115-ARM64.ipa"
+    target = out / "EyeGram-13.0-build116-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
