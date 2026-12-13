@@ -47,22 +47,41 @@ jobs:
           xcrun metal -v
       - name: Build unsigned GHOSTGRAM feature candidate
         run: python3 migration/telegram-ios/build_candidate.py
-      - name: Save Bazel cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/eyegram-upstream-cache
-          key: bazel-eyegram-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('migration/telegram-ios/upstream.lock.json', 'migration/telegram-ios/build_candidate.py') }}
+      - name: Encrypt IPA for private delivery
+        working-directory: migration/telegram-ios/artifacts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIDtjCCAh6gAwIBAgIUB9uMdhzVYDJYzb379+PdiS5gYeIwDQYJKoZIhvcNAQEL
+          BQAwFTETMBEGA1UEAwwKRXllR3JhbTExNDAeFw0yNjEyMTMxMjQ3MjZaFw0yNzAy
+          MTExMjQ3MjZaMBUxEzARBgNVBAMMCkV5ZUdyYW0xMTQwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQCXwIKofs/lepaRsWOD3qppLhEncMxoMIy3T6sHa+X7
+          4oyZToxcFrApPgtVxOgzm1R1CXs6eP7VJnU2dOPjqrKbTQbuoV0bRw/iCWTbrXow
+          LxpRgBrDsSF/rnBrBzdW61rwUL7slDeeL00cV3aBzy8+K7SjQIJ2k4bSw3xMhpzG
+          xvwh/lT4InbXDwaBaF1GIlm1wkQIanTHW/ptpmz2wSPX3dxvH7YJ2/8Q4a7xE18b
+          szKuPWKmQ4WWvCvrO1o9sxQQfpiQAfNTrojg85Amx13Y8n+dpR5ZXaslRw36EgjW
+          9uxJsC0hDdAig0+zp+QLZqHj/wyeLP5W1zdtbt11v3Ql+4ttR76gNIl6Ems342al
+          H2ARHWnm5Olrm2LZeSvueB44i/VqhdUM/Nob7hEjjBmNdZ3D/Q7zqYWGX1TRnAzf
+          /qa4IewIwe0sPRRdlZdzAAhtFnTym52a96or7RHUTyfkzbTHuv9DrmmbTS8OD30C
+          q2S/lWJmqH7PqlK+qtvza1cCAwEAATANBgkqhkiG9w0BAQsFAAOCAYEAju/JEnaV
+          c1r4tX2q30NSE+lO3uoRbnxkyNnNU5FNpoqGO8wwq1N1oe5xbcM68jR4csyMr5fa
+          hvR021artWDCA5vjuMEB6y9JCRwqAyOsUe5UD1AC81S+3+slGrv7wKpxSZh+eVE2
+          qIctwu5Bj3oj42rVtv3f/b56wmjhkFYr9HGm+q8X8KNICf0kGZ+QPw49J5b+YvHz
+          G3lgCxqukRzca6Oqb5nzHR9vT/CHDOa0DiygTvGwoNONhU5IqMuA8DFjAAZ6tkJZ
+          K6YeCXlD0HDps8D8iIJKpKErxKlJniqpV5k8/F3/x1+6MtoANG2E4k5QTJkauRhW
+          hEe8idrmjIdFxYPSjMgOdrIP3u09GNG8UbsEnRyJq98VMlFa/ALnFMfCTdnDHJnM
+          fFdeVePfGVUdcEoYtHV3PUrXt2zsKRAq5LIWDJVs4SNZf/TULxYenw3KIbjy3WwT
+          w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
+          -----END CERTIFICATE-----
+          CERT
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build114-ARM64.ipa -out EyeGram114.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram114.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: GHOSTGRAM-upstream-candidate
-          path: migration/telegram-ios/artifacts/*
+          name: EyeGram114-encrypted
+          path: |
+            migration/telegram-ios/artifacts/EyeGram114.ipa.cms
+            migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: telegram-upstream-preflight
-          path: migration/telegram-ios/report.json
-          if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
