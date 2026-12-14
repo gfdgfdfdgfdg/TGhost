@@ -32,6 +32,7 @@ private final class EyeGramMark: UIView {
         isHidden = role == nil
         accessibilityLabel = admin ? "Администратор EyeGram" : (moderator ? "Модератор EyeGram" : "Пользователь EyeGram")
         symbol = role == "developer" ? "</>" : (role == "early" ? "★" : "")
+        if role == "support" { symbol = "♥"; accessibilityLabel = "Финансовая поддержка EyeGram" }
         if role == "developer" { accessibilityLabel = "Разработчик EyeGram" }
         if role == "early" { accessibilityLabel = "Ранний пользователь EyeGram" }
         setNeedsLayout()
@@ -87,7 +88,7 @@ private final class EyeGramMark: UIView {
             ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x:19,y:24), options: [.drawsAfterEndLocation])
         }
         if !symbol.isEmpty {
-            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: symbol == "★" ? 16 : 10), .foregroundColor: UIColor.white]
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: symbol == "★" || symbol == "♥" ? 16 : 10), .foregroundColor: UIColor.white]
             let text = symbol as NSString
             let size = text.size(withAttributes: attributes)
             text.draw(at: CGPoint(x:12-size.width/2,y:12-size.height/2), withAttributes: attributes)
@@ -211,7 +212,7 @@ private final class EyeGramProfileMarks: NSObject {
         guard !peer.isEmpty else { return }
         let request = revision
         let finish: (String?, String) -> Void = { [weak self] value, style in
-            guard let self = self, self.revision == request, let role = value, ["admin","member","moderator","developer","early"].contains(role) else { return }
+            guard let self = self, self.revision == request, let role = value, ["admin","member","moderator","developer","early","support"].contains(role) else { return }
             self.theme(style)
             self.regular.show(value)
             self.expanded.show(value)

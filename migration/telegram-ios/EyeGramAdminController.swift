@@ -65,9 +65,9 @@ private let eyeGramAdminBaseURL = URL(string: "https://eyegram-control.fun-pay-t
 private let eyeGramFeatures = [
     ("app.access", "Доступ к приложению"),
     ("ghost.deleted_messages", "Удалённые сообщения"),
-    ("ghost.story_archive", "Архив историй"),
-    ("ghost.profile_history", "История профиля"),
-    ("ghost.local_notes", "Локальные заметки"),
+    ("badge.admin", "Бейдж «Админ»"),
+    ("badge.moderator", "Бейдж «Модератор»"),
+    ("badge.support", "Финансовая поддержка"),
     ("badge.developer", "Бейдж разработчика"),
     ("badge.early", "Бейдж раннего пользователя"),
     ("eyegram.premium", "EyeGram Premium"),
@@ -94,7 +94,7 @@ final class EyeGramAdminAPI {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-118", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-119", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
         if let token = bearer { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         let activeSession = session
@@ -413,11 +413,12 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        guard authenticated, users.indices.contains(indexPath.row) else { return }
         let detail = EyeGramUserAdminController(user: users[indexPath.row])
         detail.rights = rights
-        guard authenticated, users.indices.contains(indexPath.row) else { return }
         let selected = users[indexPath.row]
         detail.canChangeStatus = selected["can_change_status"] as? Bool ?? false
+        detail.canAssignRole = selected["can_assign_role"] as? Bool ?? isOwner
         detail.canChangeRole = selected["can_change_role"] as? Bool ?? false
         detail.canChangeFeatures = selected["can_change_features"] as? Bool ?? false
         detail.onChanged = { [weak self] in self?.loadUsers() }
@@ -429,6 +430,7 @@ final class EyeGramUserAdminController: UITableViewController {
     private var user: [String: Any]
     var rights = Set<String>()
     var canChangeStatus = false
+    var canAssignRole = false
     var canChangeRole = false
     var canChangeFeatures = false
     private var pending = false
@@ -436,6 +438,22 @@ final class EyeGramUserAdminController: UITableViewController {
     init(user: [String: Any]) { self.user = user; super.init(style: .insetGrouped); title = (user["display_name"] as? String) ?? "Пользователь" }
     required init?(coder: NSCoder) { fatalError() }
     private var userId: Int { user["id"] as? Int ?? 0 }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 3 else { return nil }
+        if !canChangeFeatures {
+            switch user["protection"] as? String {
+            case "owner": return "Карточка владельца защищена."
+            case "self": return "Изменять собственные права нельзя."
+            default: return "Нет права менять функции. Проверьте роль в панели и версию сервера."
+            }
+        }
+        let note = "Одновременно действует один выбранный бейдж. Смена бейджа не меняет права. Без выбора значок соответствует роли."
+        if user["status"] as? String != "active" || (user["features"] as? [String: Any])?["app.access"] as? Bool != true {
+            return "Настройки сохранятся. Для полного доступа установите статус «Активен» и включите доступ к приложению. " + note
+        }
+        return note
+    }
 
     override func numberOfSections(in tableView: UITableView) -> Int { 4 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 11 : (section == 3 ? eyeGramFeatures.count : 1) }
@@ -478,15 +496,16 @@ final class EyeGramUserAdminController: UITableViewController {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         let feature = eyeGramFeatures[indexPath.row]
         cell.textLabel?.text = feature.1
-        guard rights.contains(feature.0), let enabled = (user["features"] as? [String: Any])?[feature.0] as? Bool else {
+        let values = (user["configured_features"] ?? user["features"]) as? [String: Any]
+        guard rights.contains(feature.0), let enabled = values?[feature.0] as? Bool else {
             cell.textLabel?.textColor = .secondaryLabel
             cell.textLabel?.text = feature.1 + " · недоступно"
             return cell
         }
         let toggle = UISwitch()
-        let status = user["status"] as? String
-        toggle.isEnabled = (!feature.0.hasPrefix("badge.") || canChangeRole) && canChangeFeatures && status != "banned" && (feature.0 == "app.access" || (status == "active" && (user["features"] as? [String: Any])?["app.access"] as? Bool == true))
+        toggle.isEnabled = canChangeFeatures && !pending
         toggle.onTintColor = .systemPurple
+        cell.selectionStyle = .none
         toggle.isOn = enabled
         toggle.accessibilityIdentifier = feature.0
         toggle.addTarget(self, action: #selector(featureChanged(_:)), for: .valueChanged)
@@ -510,6 +529,15 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     private func chooseRole() {
+        if !canAssignRole {
+            let confirm = UIAlertController(title: "Снять права с карточки №" + String(userId) + "?", message: "Пользователь потеряет доступ к панели на всех устройствах.", preferredStyle: .alert)
+            confirm.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+            confirm.addAction(UIAlertAction(title: "Снять права", style: .destructive) { [weak self] _ in
+                self?.update("role", value: "user", body: ["role": "user"])
+            })
+            present(confirm, animated: true)
+            return
+        }
         let sheet = UIAlertController(title: "Роль пользователя", message: "Сначала активируйте аккаунт и разрешите доступ. Назначение доступно владельцу.", preferredStyle: .alert)
         [("user", "Пользователь"), ("moderator", "Модератор"), ("admin", "Администратор")].forEach { value, title in
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
@@ -532,7 +560,7 @@ final class EyeGramUserAdminController: UITableViewController {
     }
 
     @objc private func featureChanged(_ sender: UISwitch) {
-        guard let key = sender.accessibilityIdentifier else { return }
+        guard canChangeFeatures, !pending, let key = sender.accessibilityIdentifier else { return }
         let desired = sender.isOn
         sender.setOn(!desired, animated: true)
         let alert = UIAlertController(title: desired ? "Разрешить функцию?" : "Ограничить доступ?", message: eyeGramFeatures.first(where: { $0.0 == key })?.1, preferredStyle: .alert)
@@ -563,8 +591,9 @@ final class EyeGramUserAdminController: UITableViewController {
                 screen.navigationItem.prompt = "Сохранение не подтверждено"
                 if case let .success(json) = read, let fresh = json["user"] as? [String: Any], fresh["id"] as? Int == screen.userId {
                     screen.user = fresh
+                    if !screen.canAssignRole && fresh["role"] as? String == "user" { screen.canChangeRole = false }
                     screen.tableView.reloadData()
-                    let fields = route == "features" ? fresh["features"] as? [String: Any] : fresh
+                    let fields = route == "features" ? (fresh["configured_features"] ?? fresh["features"]) as? [String: Any] : fresh
                     if case .success = result, let actual = fields?[field] as? NSObject, expected.isEqual(actual) {
                         let build = Int(fresh["app_build"] as? String ?? "") ?? 0
                         screen.navigationItem.prompt = build < 116 ? "Сохранено · нужен клиент 116+" : "Сохранено на сервере"
@@ -712,7 +741,7 @@ public final class EyeGramAccess: NSObject {
         let hidden = defaults.bool(forKey: key + ".hide")
         let style = defaults.string(forKey: key + ".style") ?? "plain"
         let info: [String: Any] = ["badge_key": hidden ? "" : Self.badgeKey(id),
-                                   "badge_hidden": hidden, "profile_style": style, "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "118",
+                                   "badge_hidden": hidden, "profile_style": style, "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "119",
                                    "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]
         let finish: (Result<[String: Any], Error>) -> Void = { [weak self] result in
             guard let self = self, requestGeneration == self.generation else { return }
@@ -734,11 +763,22 @@ public final class EyeGramAccess: NSObject {
 
             let full = !self.locked && user["status"] as? String == "active"
             let premium = full && flags["eyegram.premium"] as? Bool == true && flags["appearance.premium"] as? Bool == true
+            let profile = reply["profile"] as? [String: Any]
+            let synced = profile?["synced"] as? Bool == true
+            let badge = profile?["badge"] as? String ?? "member"
             let changed = defaults.bool(forKey: key + ".premium") != premium ||
+                defaults.string(forKey: key + ".badge") != badge ||
                 defaults.string(forKey: key + ".applied") != style || defaults.bool(forKey: key + ".hidden") != hidden
             defaults.set(premium, forKey: key + ".premium")
-            defaults.set(style, forKey: key + ".applied")
-            defaults.set(hidden, forKey: key + ".hidden")
+            defaults.set(synced, forKey: key + ".synced")
+            defaults.set(badge, forKey: key + ".badge")
+            if synced {
+                defaults.set(style, forKey: key + ".applied")
+                defaults.set(hidden, forKey: key + ".hidden")
+            }
+            if defaults.bool(forKey: key + ".hide") != hidden || (defaults.string(forKey: key + ".style") ?? "plain") != style {
+                DispatchQueue.main.async { [weak self] in self?.tick() }
+            }
             defaults.set(user["created_at"] as? String, forKey: key + ".date")
             if let notice = reply["notice"] as? [String: Any] {
                 defaults.set(notice["text"] as? String, forKey: key + ".news")
@@ -827,6 +867,14 @@ extension EyeGramAccess {
     }
 
     public func readBadge(account: String, peer: String, finish: @escaping (String?, String) -> Void) {
+        if account == peer && isCurrent(account) && !locked && validUntil > ProcessInfo.processInfo.systemUptime {
+            let d = UserDefaults.standard
+            let key = "EyeGram.Installation." + account
+            let badge = d.bool(forKey: key + ".hide") ? nil : d.string(forKey: key + ".badge")
+            let style = d.bool(forKey: key + ".premium") ? d.string(forKey: key + ".style") : nil
+            finish(badge, style ?? "plain")
+            return
+        }
         guard isCurrent(account), !locked,
               let token = EyeGramInstallation.read("EyeGram.Installation." + account, create: false)?.token else { return }
         let current = generation
@@ -844,6 +892,8 @@ extension EyeGramAccess {
         let key = "EyeGram.Installation." + account
         UserDefaults.standard.set(style, forKey: key + ".style")
         UserDefaults.standard.set(hidden, forKey: key + ".hide")
+        UserDefaults.standard.set(false, forKey: key + ".synced")
+        NotificationCenter.default.post(name: Notification.Name("EyeGram.BadgeChanged"), object: nil)
         tick()
     }
 }
@@ -874,7 +924,7 @@ private struct EyeGramStudio: SwiftUI.View {
             hidden = d.bool(forKey: key + ".hide")
         }
         premium = d.bool(forKey: key + ".premium")
-        pending = d.bool(forKey: key + ".hidden") != hidden || (d.string(forKey: key + ".applied") ?? "plain") != style
+        pending = !d.bool(forKey: key + ".synced") || d.bool(forKey: key + ".hidden") != hidden || (d.string(forKey: key + ".applied") ?? "plain") != style
         minutes = d.integer(forKey: key + ".time") / 60
         let number = d.integer(forKey: key + ".receipt")
         let date = String((d.string(forKey: key + ".date") ?? "").prefix(10))
@@ -910,6 +960,7 @@ private struct EyeGramStudio: SwiftUI.View {
                 Section(header: Text("Оформление профиля")) {
                     ForEach(0..<4, id: \.self) { i in
                         Button(action: {
+                            if i != 0 && hidden { return }
                             style = self.themes[i]
                             save()
                         }) {
@@ -920,9 +971,9 @@ private struct EyeGramStudio: SwiftUI.View {
                                 if i > 0 && !premium { Image(systemName: "lock.fill") }
                                 else if style == themes[i] { Image(systemName: "checkmark") }
                             }
-                        }.disabled(i > 0 && !premium)
+                        }.disabled(i > 0 && (!premium || hidden))
                     }
-                    Text(premium ? "Цветная рамка и градиент имени видны в EyeGram." : "Доступ к темам выдаёт администратор EyeGram.").font(.footnote)
+                    Text(premium ? "Для цветной темы отключите «Скрыть бейдж и оформление»." : "Доступ к темам выдаёт администратор EyeGram.").font(.footnote)
                 }
                 if !reduceTransparency {
                     Section(header: Text("Размытие карточки")) {
@@ -938,7 +989,7 @@ private struct EyeGramStudio: SwiftUI.View {
                 }
                 Section(header: Text("Новости и обновления")) {
                     if !bulletin.isEmpty { Text(bulletin) }
-                    let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "118"
+                    let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "119"
                     Text("Установлена сборка " + current)
                     if build > (Int(current) ?? 0) { Text("Доступна сборка " + String(build)).foregroundColor(.blue) }
                 }

@@ -1,5 +1,6 @@
 const encoder = new TextEncoder();
-const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium','eyegram.premium','badge.developer','badge.early']);
+const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium','eyegram.premium','badge.developer','badge.early','badge.admin','badge.moderator','badge.support']);
+const badgeKeys = [...supportedFeatures].filter(k=>k.startsWith('badge.'));
 
 export default {
   async fetch(request, env) {
@@ -18,7 +19,7 @@ async function route(request, env) {
   const origin = request.headers.get('Origin');
   if (request.method !== 'GET' && origin && origin !== url.origin) return json({error:'invalid_origin'},403);
   if (request.method === 'POST' && path === '/api/v2/badges/read') return readBadge(request,env);
-  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', policy_protocol: 2 });
+  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
   if (request.method === 'GET' && path === '/admin') return html(adminPage());
@@ -237,7 +238,10 @@ async function listUsers(url, env, actor) {
       const editable = !mutationError(actor,row,env,'status');
       item.can_change_status = editable;
       item.can_change_features = !mutationError(actor,row,env,'features');
-      item.can_change_role = editable && ownsPanel(actor,env);
+      item.can_assign_role = editable && ownsPanel(actor,env);
+      item.can_change_role = item.can_assign_role || (editable && actor.role==='admin' && row.role!=='user');
+      item.configured_features = policy.configured_features;
+      item.protection = actor.id===row.id?'self':ownsPanel(row,env)?'owner':null;
       users.push(item);
     }
   }
@@ -247,7 +251,7 @@ async function listUsers(url, env, actor) {
 function mutationError(actor, target, env, permission) {
   if (!target || target.linked_to) return json({ error: 'user_not_found' }, 404);
   if (target.id === actor.id || ownsPanel(target,env)) return json({ error: 'protected_user' }, 403);
-  if (target.role !== 'user' && !ownsPanel(actor,env)) return json({ error: 'owner_required' }, 403);
+  if (target.role !== 'user' && actor.role !== 'admin') return json({ error: 'owner_required' }, 403);
   if (permission === 'features' && actor.role === 'moderator') return json({ error: 'permission_denied' }, 403);
   return null;
 }
@@ -265,7 +269,7 @@ async function userDetail(env, id) {
   const row = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();
   if (!row || row.linked_to) return json({ error: 'user_not_found' }, 404);
   const policy = await policyForUser(env, row);
-  return json({ user: { ...publicUser(row), features: policy.features }, policy, supported_features: [...supportedFeatures] });
+  return json({ user: { ...publicUser(row), configured_features:policy.configured_features, features: policy.features }, policy, supported_features: [...supportedFeatures] });
 }
 async function updateStatus(request, env, actor, targetId) {
   const body = await readJson(request);
@@ -295,8 +299,9 @@ async function updateFeatures(request, env, actor, targetId) {
     if (!supportedFeatures.has(key)) return json({error:'feature_not_supported',feature:key},409);
     if (![true,false,null].includes(value)) return json({error:'invalid_feature',feature:key},400);
   }
-  if (!ownsPanel(actor,env) && Object.keys(body.features).some(key=>key.startsWith('badge.')))
-    return json({error:'owner_required'},403);
+  const selected=badgeKeys.filter(key=>body.features[key]===true);
+  if (selected.length>1) return json({error:'one_badge_only'},400);
+  if (selected.length) for (const key of badgeKeys) if(key!==selected[0]) body.features[key]=null;
   const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0,500) : null;
   const statements = Object.entries(body.features).map(([key,value]) => value === null
     ? env.DB.prepare('DELETE FROM user_feature_overrides WHERE user_id=? AND feature_key=?').bind(targetId,key)
@@ -312,8 +317,9 @@ async function updateFeatures(request, env, actor, targetId) {
 }
 
 async function updateRole(request, env, actor, targetId) {
-  if (!ownsPanel(actor,env)) return json({error:'owner_required'},403);
   const body = await readJson(request);
+  if (!ownsPanel(actor,env) && (actor.role!=='admin' || body.role!=='user'))
+    return json({error:'owner_required'},403);
   if (!['user','moderator','admin'].includes(body.role)) return json({error:'invalid_role'},400);
   const target = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(targetId).first();
   if (!target || target.linked_to || target.id === actor.id) return json({error:'protected_user'},403);
@@ -416,7 +422,11 @@ async function installationHeartbeat(request, env, suppliedBody, suppliedToken) 
   }
   if (['aurora','sunset','ocean','plain'].includes(body.profile_style))
     await env.DB.prepare('UPDATE profile_marks SET style=? WHERE device=? AND style<>?').bind(body.profile_style,registration.id,body.profile_style).run();
-  return json({ok:true,notice:await notice(env),owner_login:ownsPanel(user,env),policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
+  const policy=await policyForUser(env,user);
+  const mark=await env.DB.prepare('SELECT profile_key,style FROM profile_marks WHERE device=?').bind(registration.id).first();
+  const synced=body.badge_hidden===true ? !mark : !!mark && mark.profile_key===body.badge_key && mark.style===body.profile_style;
+  const profile={synced,hidden:!mark,style:mark?.style||'plain',badge:displayBadge(user,policy)};
+  return json({ok:true,profile,notice:await notice(env),owner_login:ownsPanel(user,env),policy},200,{'Cache-Control':'private, no-store'});
 }
 
 const schemaPromises = new WeakMap();
@@ -444,6 +454,7 @@ async function ensureRuntimeSchema(env) {
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS eye_notice(id INTEGER PRIMARY KEY,text TEXT NOT NULL,build INTEGER NOT NULL)').run();
     await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('eyegram.premium','EyeGram Premium','Profile themes',0)").run();
     await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('badge.developer','Developer','Profile badge',0),('badge.early','Early member','Profile badge',0)").run();
+    await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('badge.admin','Admin','Display only',0),('badge.moderator','Moderator','Display only',0),('badge.support','Supporter','Display only',0)").run();
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_credentials (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,
       permissions_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
@@ -472,6 +483,13 @@ function computePolicy(user,rows) {
     const overrideActive = row.enabled !== null && row.enabled !== undefined && (!row.expires_at || Date.parse(row.expires_at) > now);
     features[row.feature_key] = overrideActive ? Boolean(row.enabled) : Boolean(row.default_enabled);
   }
+  const configured_features={...features};
+  if (user.role==='admin' && effectiveStatus(user)==='active' && features['app.access']) {
+    for (const k of ['appearance.premium','eyegram.premium','ghost.deleted_messages']) {
+      const row=rows.find(r=>r.feature_key===k);
+      if (row && (row.enabled==null || (row.expires_at && Date.parse(row.expires_at)<=now))) features[k]=configured_features[k]=true;
+    }
+  }
   if (effectiveBan(user)) features['app.access'] = false;
   if (effectiveStatus(user) === 'restricted' || !features['app.access']) {
     features['ghost.deleted_messages'] = false;
@@ -479,7 +497,7 @@ function computePolicy(user,rows) {
     features['eyegram.premium'] = false;
   }
   const status = effectiveStatus(user);
-  return { version: 2, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
+  return { version: 2, configured_features, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
 }
 
 async function ensureAdmin(env, phone) {
@@ -633,9 +651,9 @@ async function load(page,notice){
     const row=add(card,'div','');
     for(const k of data.supported_features){
       const label=({'app.access':'Приложение','ghost.deleted_messages':'Удалённые сообщения','appearance.premium':'Оформление'})[k]||k;
-      const value=u.features[k];
+      const value=(u.configured_features||u.features)[k];
       const btn=add(row,'button',label+(value?' · вкл':' · выкл'),()=>change(u,k,!value,(value?'Отключить ':'Включить ')+label));
-      btn.disabled=!u.can_change_features||typeof value!=='boolean'||u.status==='banned'||(k!=='app.access'&&(u.status!=='active'||!u.features['app.access']));
+      btn.disabled=!u.can_change_features||typeof value!=='boolean';
     }
   }
   if(page) add(main,'button','Назад',()=>load(Math.max(0,page-data.limit)));
@@ -671,9 +689,7 @@ async function readBadge(request,env) {
   for (const target of rows.results) {
     const policy=await policyForUser(env,target);
     if (policy.blocked) continue;
-    const role=effectiveStatus(target)==='active'?target.role:'user';
-    const custom=policy.features['badge.developer']?'developer':policy.features['badge.early']?'early':'member';
-    const badge=role==='admin'?'admin':role==='moderator'?'moderator':effectiveStatus(target)==='active'?custom:'member';
+    const badge=displayBadge(target,policy);
     const premium=policy.features['eyegram.premium']===true && policy.features['appearance.premium']===true;
     return json(premium?{badge,style:target.profile_style,premium:true}:{badge});
   }
@@ -682,4 +698,10 @@ async function readBadge(request,env) {
 
 async function notice(env) {
   return await env.DB.prepare('SELECT text,build FROM eye_notice WHERE id=1').first() || {text:'',build:0};
+}
+
+function displayBadge(target,policy) {
+  if(effectiveStatus(target)!=='active'||policy.blocked) return 'member';
+  const assigned=badgeKeys.find(k=>policy.features[k]);
+  return assigned?assigned.slice(6):target.role==='user'?'member':target.role;
 }

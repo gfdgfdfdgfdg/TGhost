@@ -447,7 +447,7 @@ test('automatic marks on enrollment and heartbeat, server roles only',async()=>{
   const read=async()=> (await lookup(env,a.key,key)).json;
   assert.deepEqual(await read(),{badge:'member'});
   const change=(role,status)=>env.DB.sql.prepare('UPDATE users SET role=?,status=? WHERE id=?').run(role,status,b.user.id);
-  change('admin','active');assert.deepEqual(await read(),{badge:'admin'});
+  change('admin','active');assert.deepEqual(await read(),{badge:'admin',premium:true,style:'plain'});
   change('user','active');assert.deepEqual(await read(),{badge:'member'});
   change('admin','banned');assert.deepEqual(await read(),{badge:null});
   assert.equal((await lookup(env,b.key,key)).status,403);
@@ -501,4 +501,67 @@ test('owner can assign profile marks without granting privileges', async()=>{
     assert.deepEqual((await lookup(env,a.key,key)).json,{badge:type});
     assert.equal(res.json.policy.user.role,'user');
   }
+});
+test('119 delegated admin controls peers, revokes sessions, protects owner and self',async()=>{
+ const env=setup(),root=await owner(env),a=await enroll(env),b=await enroll(env),u=await enroll(env);
+ const patch=(token,id,route,body)=>call(env,'/api/admin/users/'+id+'/'+route,{method:'PATCH',token,body});
+ const password=randomBytes(16).toString('hex');
+ async function elevate(d){
+   assert.equal((await patch(root,d.user.id,'role',{role:'admin',password})).status,200);
+   return (await call(env,'/api/admin/login',{method:'POST',body:{installation_token:d.key,password}})).json.token;
+ }
+ const x=await elevate(a),y=await elevate(b);
+ const list=(await call(env,'/api/admin/users',{token:x})).json.users;
+ const peer=list.find(r=>r.id===b.user.id);
+ assert.equal(peer.can_change_role,true);
+ assert.equal(peer.can_assign_role,false);
+ assert.equal(peer.can_change_status,true);
+ assert.equal(peer.features['eyegram.premium'],true);
+ assert.equal(list.find(r=>r.id===u.user.id).can_change_features,true);
+ for(const target of [list.find(r=>r.protection==='owner').id,a.user.id]){
+   for(const [path,body] of [['status',{status:'banned'}],['features',{features:{'app.access':false}}],['role',{role:'user'}]])
+     assert.equal((await patch(x,target,path,body)).status,403);
+ }
+ const feature=(id,k,v)=>patch(x,id,'features',{features:{[k]:v}});
+ for(const id of [u.user.id,b.user.id]){
+   assert.equal((await feature(id,'eyegram.premium',false)).json.policy.features['eyegram.premium'],false);
+   assert.equal((await feature(id,'app.access',false)).json.policy.blocked,true);
+   assert.equal((await feature(id,'eyegram.premium',true)).json.user.configured_features['eyegram.premium'],true);
+   assert.equal((await feature(id,'app.access',true)).json.policy.features['eyegram.premium'],true);
+   assert.equal((await patch(x,id,'status',{status:'restricted'})).status,200);
+   assert.equal((await patch(x,id,'status',{status:'active'})).status,200);
+ }
+ assert.equal((await call(env,'/api/admin/me',{token:y})).status,401);
+ const fresh=await elevate(b);
+ assert.equal((await patch(x,b.user.id,'role',{role:'user'})).status,200);
+ assert.equal((await call(env,'/api/admin/me',{token:fresh})).status,401);
+ assert.equal((await call(env,'/api/admin/login',{method:'POST',body:{installation_token:b.key,password}})).status,401);
+});
+test('119 delegated badges are exclusive, decorative and removable',async()=>{
+ const env=setup(),root=await owner(env),a=await enroll(env),key=markKey('990'),b=await enroll(env,{badge_key:key});
+ const password=randomBytes(16).toString('hex');
+ await call(env,'/api/admin/users/'+a.user.id+'/role',{method:'PATCH',token:root,body:{role:'admin',password}});
+ const token=(await call(env,'/api/admin/login',{method:'POST',body:{installation_token:a.key,password}})).json.token;
+ const edit=features=>call(env,'/api/admin/users/'+b.user.id+'/features',{method:'PATCH',token,body:{features}});
+ for(const k of ['developer','admin','moderator','support','early']){
+   const r=await edit({['badge.'+k]:true});
+   assert.equal(r.status,200);
+   assert.equal(r.json.user.role,'user');
+   assert.equal(Object.keys(r.json.user.features).filter(n=>n.startsWith('badge.')&&r.json.user.features[n]).length,1);
+   assert.equal((await lookup(env,a.key,key)).json.badge,k);
+ }
+ assert.equal((await edit({'badge.admin':true,'badge.support':true})).status,400);
+ await edit({'badge.early':false});
+ assert.equal((await lookup(env,a.key,key)).json.badge,'member');
+});
+test('119 confirms stored profile and changes between two clients',async()=>{
+ const env=setup(),key=markKey('778'),a=await enroll(env),v=await enroll(env),token=await owner(env);
+ await call(env,'/api/admin/users/'+a.user.id+'/features',{method:'PATCH',token,body:{features:{'eyegram.premium':true,'badge.support':true}}});
+ for(const style of ['aurora','ocean','sunset','plain']){
+   const reply=await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_key:key,profile_style:style}});
+   assert.deepEqual(reply.json.profile,{synced:true,hidden:false,style,badge:'support'});
+   assert.deepEqual((await lookup(env,v.key,key)).json,{premium:true,badge:'support',style});
+ }
+ const conflict=await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_key:markKey('777'),profile_style:'plain'}});
+ assert.equal(conflict.json.profile.synced,false);
 });

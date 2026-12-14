@@ -3,7 +3,7 @@ name: Deploy EyeGram Control Worker
 on:
   workflow_dispatch:
   push:
-    branches: [eyegram/ipa-admin-a97ef1]
+    branches: [eyegram/admin-119]
     paths: ['.github/workflows/deploy-control-worker.yml']
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release restricted feature policy and delegated admin session checks'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram 119 admin controls and exclusive profile badges'
     concurrency: eyegram-production
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -67,10 +67,10 @@ jobs:
           set -euo pipefail
           BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
           for i in {1..12}; do
-            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2'; then break; fi
+            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119'; then break; fi
             sleep 5
           done
-          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2'
+          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2 and .admin_revision == 119'
           code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-114' -d '{}' "$BASE/api/v2/installations")
           test "$code" = 400
           jq -e '.error == "invalid_installation"' "$RUNNER_TEMP/check.json"

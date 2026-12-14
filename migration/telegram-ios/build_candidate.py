@@ -436,7 +436,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=118", "--configuration=release_arm64"]
+           "--buildNumber=119", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -453,7 +453,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build118-ARM64.ipa"
+    target = out / "EyeGram-13.0-build119-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -495,7 +495,7 @@ try:
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
-        assert str(info.get("CFBundleVersion")) == "118", "Unexpected build number"
+        assert str(info.get("CFBundleVersion")) == "119", "Unexpected build number"
         assert info.get("MinimumOSVersion")
         executable = info.get("CFBundleExecutable", "Telegram")
         assert app_prefix + executable in names, "Missing app executable"

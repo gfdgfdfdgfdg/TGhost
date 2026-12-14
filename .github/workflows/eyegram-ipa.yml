@@ -1,8 +1,9 @@
-name: EyeGram 118 profile badges
+name: EyeGram 119 admin permissions
 on:
   workflow_dispatch:
   push:
-    branches: ["eyegram/build-118-premium"]
+    branches: [eyegram/admin-119]
+    paths: ['migration/telegram-ios/**', '.github/workflows/eyegram-ipa.yml']
 permissions:
   contents: read
 jobs:
@@ -72,7 +73,7 @@ jobs:
           xcodebuild -checkFirstLaunchStatus
           xcrun -find metal
           xcrun metal -v
-      - name: Build EyeGram Premium 118 for iPhone
+      - name: Build unsigned GHOSTGRAM feature candidate
         run: python3 migration/telegram-ios/build_candidate.py
       - name: Encrypt IPA for private delivery
         working-directory: migration/telegram-ios/artifacts
@@ -102,13 +103,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build118-ARM64.ipa -out EyeGram118.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram118.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build119-ARM64.ipa -out EyeGram119.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram119.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram118-encrypted
+          name: EyeGram119-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram118.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram119.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7
