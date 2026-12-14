@@ -10,6 +10,25 @@ permissions:
   contents: read
 
 jobs:
+  verify-live:
+    if: github.event.head_commit.message == 'Verify current EyeGram 119 rollout without redeploying'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify current production revision and API contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
+          for n in 1 2 3; do
+            curl -fsS "$BASE/health?check=$n" | jq -e '.policy_protocol==2 and .admin_revision==119'
+            sleep 2
+          done
+          code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-119' -d '{}' "$BASE/api/v2/installations")
+          echo "Installation validation $code"
+          test "$code" = 400
+          jq -e '.error=="invalid_installation"' "$RUNNER_TEMP/check.json"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/admin/users")" = 401
   deploy:
     if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram 119 admin controls and exclusive profile badges'
     concurrency: eyegram-production
