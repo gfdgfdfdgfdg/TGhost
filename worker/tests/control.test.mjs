@@ -432,10 +432,73 @@ test('owner menu follows authenticated installation link, never a reported numbe
 
 test('iOS credential storage and owner fallback source invariants',()=>{
   const swift=readFileSync(new URL('../../migration/telegram-ios/EyeGramAdminController.swift',import.meta.url),'utf8');
-  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,3);
+  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,4);
   assert.doesNotMatch(swift,/defaults\.set\(token,|UserDefaults\.standard\.set\(token,/);
   assert.match(swift,/kSecAttrAccessibleWhenUnlockedThisDeviceOnly/);
   assert.match(swift,/SecItemAdd[^]*?\(status, value\) = lookup\(\)[^]*?guard value == candidate[^]*?removeObject\(forKey: oldKey\)/);
   assert.match(swift,/id: "eyegram.owner.login", section: GGMenuSectionID\("eyegram.sync"\)/);
   assert.match(swift,/let visible = elevated \|\| \(full && defaults.bool\(forKey: ownerKey\)\)/);
+});
+
+const markKey=id=>createHash('sha256').update('EyeGram.profile.v1:'+id).digest('hex');
+const lookup=(env,token,key)=>call(env,'/api/v2/badges/read',{method:'POST',token,body:{key}});
+test('automatic marks on enrollment and heartbeat, server roles only',async()=>{
+  const env=setup(), key=markKey('123456'), a=await enroll(env), b=await enroll(env,{badge_key:key,role:'admin'});
+  const read=async()=> (await lookup(env,a.key,key)).json;
+  assert.deepEqual(await read(),{badge:'member'});
+  const change=(role,status)=>env.DB.sql.prepare('UPDATE users SET role=?,status=? WHERE id=?').run(role,status,b.user.id);
+  change('admin','active');assert.deepEqual(await read(),{badge:'admin'});
+  change('user','active');assert.deepEqual(await read(),{badge:'member'});
+  change('admin','banned');assert.deepEqual(await read(),{badge:null});
+  assert.equal((await lookup(env,b.key,key)).status,403);
+});
+test('existing installations publish marks without profile synchronization',async()=>{
+  const env=setup(), key=markKey('789'), a=await enroll(env,{telegram_id:''});
+  assert.deepEqual((await lookup(env,a.key,key)).json,{badge:null});
+  const beat=badge_key=>call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_key}});
+  await beat(key);await beat(markKey('other'));
+  assert.deepEqual((await lookup(env,a.key,key)).json,{badge:'member'});
+  assert.deepEqual((await lookup(env,a.key,markKey('other'))).json,{badge:null});
+  env.DB.sql.exec('UPDATE profile_marks SET seen=0');
+  assert.deepEqual((await lookup(env,a.key,key)).json,{badge:null});
+  await beat(key);assert.deepEqual((await lookup(env,a.key,key)).json,{badge:'member'});
+});
+test('marks require installation and hashed key',async()=>{
+  const env=setup(), a=await enroll(env);
+  assert.equal((await lookup(env,null,markKey('1'))).status,401);
+  assert.equal((await lookup(env,a.key,'123456')).status,400);
+});
+
+test('premium styles controlled by server, removal and hiding',async()=>{
+  const env=setup(),token=await owner(env),key=markKey('765');
+  const a=await enroll(env,{badge_key:key,profile_style:'aurora',premium:true});
+  const read=async()=> (await lookup(env,a.key,key)).json;
+  const grant=enabled=>call(env,'/api/admin/users/'+a.user.id+'/features',{token,method:'PATCH',body:{features:{'eyegram.premium':enabled}}});
+  assert.deepEqual(await read(),{badge:'member'});
+  assert.equal((await grant(true)).status,200);
+  assert.deepEqual(await read(),{badge:'member',premium:true,style:'aurora'});
+  await grant(false);assert.deepEqual(await read(),{badge:'member'});
+  await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_hidden:true,badge_key:key}});
+  assert.deepEqual(await read(),{badge:null});
+});
+test('activity, announcements and version delivered through heartbeat',async()=>{
+  const env=setup(), token=await owner(env),a=await enroll(env);
+  const url='/api/admin/overview';
+  assert.equal((await call(env,url)).status,401);
+  const notice={text:'Update',build:119};
+  assert.equal((await call(env,url,{token,method:'PATCH',body:notice})).status,200);
+  assert.equal((await call(env,url,{token,method:'PATCH',body:{...notice,build:-1}})).status,400);
+  assert.deepEqual((await call(env,url,{token})).json.stats,{total:1,day:1,week:1,month:1});
+  const res=await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{}});
+  assert.deepEqual(res.json.notice,notice);
+});
+test('owner can assign profile marks without granting privileges', async()=>{
+  const env=setup(), token=await owner(env), key=markKey('155');
+  const a=await enroll(env,{badge_key:key});
+  for (const type of ['early','developer']) {
+    const res=await call(env,'/api/admin/users/'+a.user.id+'/features',{method:'PATCH',token,body:{features:{['badge.'+type]:true}}});
+    assert.equal(res.status,200);
+    assert.deepEqual((await lookup(env,a.key,key)).json,{badge:type});
+    assert.equal(res.json.policy.user.role,'user');
+  }
 });

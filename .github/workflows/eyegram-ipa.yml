@@ -1,6 +1,8 @@
-name: GHOSTGRAM native feature build
+name: EyeGram 118 profile badges
 on:
   workflow_dispatch:
+  push:
+    branches: ["eyegram/build-118-premium"]
 permissions:
   contents: read
 jobs:
@@ -11,15 +13,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify control server and badge rules
+        working-directory: worker
+        run: |
+          npm run check
+          npm test
       - name: Check native policy and admin controller types before heavy dependencies
         run: |
           python3 -m py_compile migration/telegram-ios/build_candidate.py
-          sed '/^import GGCore$/d' migration/telegram-ios/EyeGramAdminController.swift > "$RUNNER_TEMP/Controller.swift"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          src = Path("migration/telegram-ios/EyeGramAdminController.swift").read_text()
+          start = src.index("    private static let registerOwnerLogin: Void = {")
+          end = src.index("    public func activate(", start)
+          src = src[:start] + "    private static let registerOwnerLogin: Void = ()" + chr(10) + src[end:]
+          src = chr(10).join(line for line in src.splitlines() if line not in {
+              "import GGCore", "import AccountContext", "import TelegramCore", "import Postbox", "import GGHooks"})
+          (Path(os.environ["RUNNER_TEMP"]) / "Controller.swift").write_text(src)
+          PY
+          xcrun --sdk iphoneos swiftc -frontend -parse migration/telegram-ios/EyeGramAdminController.swift
           cat > "$RUNNER_TEMP/Interfaces.swift" <<'SWIFT'
           func eyeGramRefreshMenu() {}
           enum EyeGramFeaturePolicy { static func set(deleted: Bool, appearance: Bool) {} }
           SWIFT
-          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck migration/telegram-ios/EyeGramProfileMarks.swift "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
       - name: Fetch pinned Ghostgram source
         uses: actions/checkout@v4
         with:
@@ -51,7 +72,7 @@ jobs:
           xcodebuild -checkFirstLaunchStatus
           xcrun -find metal
           xcrun metal -v
-      - name: Build unsigned GHOSTGRAM feature candidate
+      - name: Build EyeGram Premium 118 for iPhone
         run: python3 migration/telegram-ios/build_candidate.py
       - name: Encrypt IPA for private delivery
         working-directory: migration/telegram-ios/artifacts
@@ -81,13 +102,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build117-ARM64.ipa -out EyeGram117.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram117.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build118-ARM64.ipa -out EyeGram118.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram118.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram117-encrypted
+          name: EyeGram118-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram117.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram118.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7

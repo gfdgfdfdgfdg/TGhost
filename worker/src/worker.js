@@ -1,5 +1,5 @@
 const encoder = new TextEncoder();
-const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium']);
+const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium','eyegram.premium','badge.developer','badge.early']);
 
 export default {
   async fetch(request, env) {
@@ -17,6 +17,7 @@ async function route(request, env) {
   const path = url.pathname;
   const origin = request.headers.get('Origin');
   if (request.method !== 'GET' && origin && origin !== url.origin) return json({error:'invalid_origin'},403);
+  if (request.method === 'POST' && path === '/api/v2/badges/read') return readBadge(request,env);
   if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
@@ -28,6 +29,26 @@ async function route(request, env) {
   if (path.startsWith('/api/admin/')) {
     const actor = await requireSession(request, env, 'admin');
     if (actor instanceof Response) return actor;
+    if (path === '/api/admin/overview') {
+      if (request.method === 'GET') {
+        const stats=await env.DB.prepare(`SELECT COUNT(*) total,
+          COUNT(CASE WHEN active>=unixepoch()-86400 THEN 1 END) day,
+          COUNT(CASE WHEN active>=unixepoch()-604800 THEN 1 END) week,
+          COUNT(CASE WHEN active>=unixepoch()-2592000 THEN 1 END) month FROM device_activity`).first();
+        return json({stats,notice:await notice(env)});
+      }
+      if (request.method === 'PATCH') {
+        if (!ownsPanel(actor,env)) return json({error:'owner_only'},403);
+        const {text,build}=await readJson(request);
+        if(typeof text!=='string'||text.length>400||!Number.isSafeInteger(build)||build<0||build>999999)
+          return json({error:'invalid_notice'},400);
+        await env.DB.batch([
+          env.DB.prepare('INSERT OR REPLACE INTO eye_notice(id,text,build) VALUES(1,?,?)').bind(text.trim(),build),
+          auditStatement(env,actor.id,actor.id,'notice.changed',{build})
+        ]);
+        return json({ok:true});
+      }
+    }
     if (request.method === 'GET' && path === '/api/admin/me') return json({ ...publicUser(actor), is_owner: ownsPanel(actor,env), supported_features: [...supportedFeatures] });
     if (request.method === 'GET' && path === '/api/admin/users') return listUsers(url, env, actor);
     if (request.method === 'POST' && path === '/api/admin/link-installation') {
@@ -274,6 +295,8 @@ async function updateFeatures(request, env, actor, targetId) {
     if (!supportedFeatures.has(key)) return json({error:'feature_not_supported',feature:key},409);
     if (![true,false,null].includes(value)) return json({error:'invalid_feature',feature:key},400);
   }
+  if (!ownsPanel(actor,env) && Object.keys(body.features).some(key=>key.startsWith('badge.')))
+    return json({error:'owner_required'},403);
   const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0,500) : null;
   const statements = Object.entries(body.features).map(([key,value]) => value === null
     ? env.DB.prepare('DELETE FROM user_feature_overrides WHERE user_id=? AND feature_key=?').bind(targetId,key)
@@ -382,7 +405,18 @@ async function installationHeartbeat(request, env, suppliedBody, suppliedToken) 
       cf.asn ? String(cf.asn) : null,cf.asOrganization || null,String(body.app_version || '').slice(0,30),
       String(body.build || '').slice(0,30),registration.user_id).run();
   const user = await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(registration.user_id).first();
-  return json({ok:true,owner_login:ownsPanel(user,env),policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
+  await env.DB.prepare(`INSERT INTO device_activity(device,active) VALUES(?,unixepoch())
+    ON CONFLICT(device) DO UPDATE SET active=unixepoch() WHERE active<unixepoch()-300`).bind(registration.id).run();
+  if (body.badge_hidden===true) {
+    await env.DB.prepare('DELETE FROM profile_marks WHERE device=?').bind(registration.id).run();
+  } else if (validBadgeKey(body.badge_key)) {
+    await env.DB.prepare(`INSERT INTO profile_marks(device,profile_key,seen) VALUES(?,?,unixepoch())
+      ON CONFLICT(device) DO UPDATE SET seen=unixepoch() WHERE profile_key=excluded.profile_key AND seen<unixepoch()-3600`)
+      .bind(registration.id,body.badge_key).run();
+  }
+  if (['aurora','sunset','ocean','plain'].includes(body.profile_style))
+    await env.DB.prepare('UPDATE profile_marks SET style=? WHERE device=? AND style<>?').bind(body.profile_style,registration.id,body.profile_style).run();
+  return json({ok:true,notice:await notice(env),owner_login:ownsPanel(user,env),policy:await policyForUser(env,user)},200,{'Cache-Control':'private, no-store'});
 }
 
 const schemaPromises = new WeakMap();
@@ -400,6 +434,16 @@ async function ensureRuntimeSchema(env) {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS installations (
       id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),token_hash TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS profile_marks (
+      device TEXT PRIMARY KEY REFERENCES installations(id) ON DELETE CASCADE,
+      profile_key TEXT NOT NULL, seen INTEGER NOT NULL)`).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS marks_by_key ON profile_marks(profile_key,seen)').run();
+    if (!(await env.DB.prepare('PRAGMA table_info(profile_marks)').all()).results.some(c=>c.name==='style'))
+      await env.DB.prepare("ALTER TABLE profile_marks ADD COLUMN style TEXT NOT NULL DEFAULT 'plain'").run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS device_activity(device TEXT PRIMARY KEY,active INTEGER NOT NULL)').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS eye_notice(id INTEGER PRIMARY KEY,text TEXT NOT NULL,build INTEGER NOT NULL)').run();
+    await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('eyegram.premium','EyeGram Premium','Profile themes',0)").run();
+    await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('badge.developer','Developer','Profile badge',0),('badge.early','Early member','Profile badge',0)").run();
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_credentials (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,
       permissions_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
@@ -432,6 +476,7 @@ function computePolicy(user,rows) {
   if (effectiveStatus(user) === 'restricted' || !features['app.access']) {
     features['ghost.deleted_messages'] = false;
     features['appearance.premium'] = false;
+    features['eyegram.premium'] = false;
   }
   const status = effectiveStatus(user);
   return { version: 2, user: { ...publicUser(user), status }, features, supported_features: [...supportedFeatures], blocked: features['app.access'] === false, fetched_at: new Date().toISOString() };
@@ -608,3 +653,33 @@ get('#logout').onclick=()=>run(async()=>{
 });
 run(async()=>{login.hidden=false;await load(0)});
 </script></html>`; }
+
+// An installation reports membership only. Display marks never authorize panel access.
+function validBadgeKey(key) { return typeof key==='string' && /^[a-f0-9]{64}$/.test(key); }
+async function readBadge(request,env) {
+  const token=bearer(request);
+  if (!/^[0-9a-f]{64}$/i.test(token||'')) return json({error:'unauthorized'},401);
+  await ensureRuntimeSchema(env);
+  const viewer=await env.DB.prepare('SELECT u.* FROM installations i JOIN users u ON u.id=i.user_id WHERE i.token_hash=?')
+    .bind(await sha256(token)).first();
+  if (!viewer || (await policyForUser(env,viewer)).blocked) return json({error:'forbidden'},403);
+  const {key}=await readJson(request);
+  if (!validBadgeKey(key)) return json({error:'invalid_key'},400);
+  const rows=await env.DB.prepare(`SELECT u.*,p.style AS profile_style FROM profile_marks p JOIN installations i ON p.device=i.id
+    JOIN users u ON u.id=i.user_id WHERE p.profile_key=? AND p.seen>unixepoch()-2592000
+    ORDER BY (u.role='admin' AND u.status='active') DESC,p.seen DESC LIMIT 10`).bind(key).all();
+  for (const target of rows.results) {
+    const policy=await policyForUser(env,target);
+    if (policy.blocked) continue;
+    const role=effectiveStatus(target)==='active'?target.role:'user';
+    const custom=policy.features['badge.developer']?'developer':policy.features['badge.early']?'early':'member';
+    const badge=role==='admin'?'admin':role==='moderator'?'moderator':effectiveStatus(target)==='active'?custom:'member';
+    const premium=policy.features['eyegram.premium']===true && policy.features['appearance.premium']===true;
+    return json(premium?{badge,style:target.profile_style,premium:true}:{badge});
+  }
+  return json({badge:null});
+}
+
+async function notice(env) {
+  return await env.DB.prepare('SELECT text,build FROM eye_notice WHERE id=1').first() || {text:'',build:0};
+}

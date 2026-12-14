@@ -298,6 +298,44 @@ public enum EyeGramFeaturePolicy {
 }
 """)
 
+# Add the mark to both title states, after the native Telegram status icons.
+header = source / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift"
+header_text = "import GGSettingsUI" + chr(10) + header.read_text()
+def insert_mark(anchor, addition):
+    global header_text
+    assert header_text.count(anchor) == 1, "Profile layout changed: " + anchor
+    header_text = header_text.replace(anchor, anchor + addition, 1)
+
+insert_mark("    let titleCredibilityIconView: ComponentHostView<Empty>", """
+    private let eyeMarks = EyeGramProfileMarks()""")
+insert_mark("        self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.titleExpandedCredibilityIconView)", """
+        self.titleNode.stateNode(forKey: TitleNodeStateRegular)?.view.addSubview(self.eyeMarks.regular)
+        self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.eyeMarks.expanded)""")
+insert_mark("            titleConstrainedSize.width -= 60.0" + chr(10) + "        }", """
+        let badgeAccount = String(self.context.account.peerId.id._internalGetInt64Value())
+        var badgePeer = ""
+        if case let .user(badgeUser) = peer, badgeUser.botInfo == nil, threadData == nil {
+            badgePeer = String(badgeUser.id.id._internalGetInt64Value())
+        }
+        self.eyeMarks.bind(badgeAccount, badgePeer) { [weak self] in self?.requestUpdateLayout?(false) }
+        titleConstrainedSize.width = max(1.0, titleConstrainedSize.width - self.eyeMarks.width)""")
+insert_mark("        // GHOST: room for a feature's mark after the name keeps the name centered (GGPeerInfoHooks.titleTrailingInset)", """
+        if self.eyeMarks.width > 0 {
+            titleHorizontalOffset -= self.eyeMarks.width * 0.5
+            let otherMarks = GGPeerInfoHooks.resolvedTitleTrailingInset(context: self.context, peer: peer, isSettings: self.isSettings, titleHeight: titleSize.height)
+            let otherExpandedMarks = GGPeerInfoHooks.resolvedTitleTrailingInset(context: self.context, peer: peer, isSettings: self.isSettings, titleHeight: titleExpandedSize.height)
+            let dx = -10.0 * (self.navigationTransition?.fraction ?? 0.0)
+            transition.updateFrame(view: self.eyeMarks.regular, frame: CGRect(x: nextIconX + otherMarks + 4 + dx, y: floor((titleSize.height - 22) / 2), width: 22, height: 22))
+            transition.updateFrame(view: self.eyeMarks.expanded, frame: CGRect(x: nextExpandedIconX + otherExpandedMarks + 4, y: floor((titleExpandedSize.height - 22) / 2), width: 22, height: 22))
+        }""")
+insert_mark("        transition.updateFrameAdditive(node: self.avatarListNode, frame: CGRect(origin: apparentAvatarFrame.center, size: CGSize()))", """
+        self.eyeMarks.place(on: self.avatarListNode.layer, size: apparentAvatarFrame.width, visible: !self.isAvatarExpanded && !(self.state?.isEditing ?? false) && self.navigationTransition == nil)""")
+tint_anchor = "self.titleNode.updateTintColor(color: navigationContentsPrimaryColor, transition: navigationTransition)"
+assert header_text.count(tint_anchor) == 1
+header_text = header_text.replace(tint_anchor,"self.titleNode.updateTintColor(color: self.eyeMarks.tint ?? navigationContentsPrimaryColor, transition: navigationTransition)")
+marks = (root / "migration/telegram-ios/EyeGramProfileMarks.swift").read_text()
+header.write_text(header_text + chr(10) + marks.removeprefix("import UIKit"))
+
 # Copy the audited native administrator screens into the upstream module.
 admin_native_source = root / "migration/telegram-ios/EyeGramAdminController.swift"
 admin_native_target = source / "Ghostgram/GGSettingsUI/Sources/Screens/EyeGramAdminController.swift"
@@ -348,15 +386,16 @@ gg_settings_ui_build = gg_settings_ui_build_path.read_text()
 gg_settings_ui_anchor = '    copts = [\n        "-warnings-as-errors",\n'
 assert gg_settings_ui_anchor in gg_settings_ui_build, "GGSettingsUI copts anchor changed"
 gg_settings_ui_build = gg_settings_ui_build.replace(
-    '    copts = [\\n',
-    '    copts = [\\n',
+    '    copts = [\n',
+    '    copts = [\n',
     1,
 )
 gg_settings_ui_build = gg_settings_ui_build.replace(
-    '        "//submodules/TelegramCore:TelegramCore",\\n',
-    '        "//submodules/TelegramCore:TelegramCore",\\n        "//submodules/Postbox:Postbox",\\n',
+    '        "//submodules/TelegramCore:TelegramCore",\n',
+    '        "//submodules/TelegramCore:TelegramCore",\n        "//submodules/Postbox:Postbox",\n',
     1,
 )
+assert '"//submodules/Postbox:Postbox"' in gg_settings_ui_build
 gg_settings_ui_build = gg_settings_ui_build.replace(
     gg_settings_ui_anchor,
     gg_settings_ui_anchor + '        "-Onone",\n',
@@ -397,7 +436,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=117", "--configuration=release_arm64"]
+           "--buildNumber=118", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -414,7 +453,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build117-ARM64.ipa"
+    target = out / "EyeGram-13.0-build118-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -445,7 +484,7 @@ try:
         z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))
         z.writestr(payload_app_prefix(z) + "EyeGramControl.json", json.dumps({
             "api_base_url": "https://eyegram-control.fun-pay-traikmen.workers.dev",
-            "policy_version": 1,
+            "policy_version": 2,
             "admin_phone": "+79933234320"
         }, ensure_ascii=False))
     with zipfile.ZipFile(target) as z:
@@ -456,12 +495,15 @@ try:
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
-        assert info.get("CFBundleVersion")
+        assert str(info.get("CFBundleVersion")) == "118", "Unexpected build number"
         assert info.get("MinimumOSVersion")
         executable = info.get("CFBundleExecutable", "Telegram")
         assert app_prefix + executable in names, "Missing app executable"
         assert app_prefix + "Assets.car" in names, "Missing asset catalog"
         assert any(name.startswith(app_prefix + "Frameworks/") for name in names), "Missing embedded frameworks"
+        for marker in (b"api/v2/badges/read", b"EyeGram.BadgeChanged"):
+            assert any(marker in z.read(item) for item in z.infolist()
+                       if item.filename.startswith(app_prefix) and not item.is_dir()), marker
         ghost_entry_title = "EyeGram функции".encode("utf-8")
         assert any(
             ghost_entry_title in z.read(item)
