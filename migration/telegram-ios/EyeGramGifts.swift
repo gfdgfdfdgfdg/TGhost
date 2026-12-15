@@ -109,6 +109,9 @@ extension EyeGramAccess {
 // Two satellite positions leave the native avatar and its gestures untouched.
 public final class EyeGramOrbit: UIControl {
     private let live = UIImageView(frame:.zero)
+    private let border = CAGradientLayer()
+    private let badgeLine = UILabel()
+    private var frameLevel = 0
     private let signature = UILabel()
     private var artist = 0
     private let nameTag = UILabel()
@@ -157,6 +160,10 @@ public final class EyeGramOrbit: UIControl {
     }
     required init?(coder:NSCoder) { fatalError() }
     public func clear() {
+        border.removeFromSuperlayer()
+        border.removeAllAnimations()
+        badgeLine.removeFromSuperview()
+        frameLevel = 0
         signature.removeFromSuperview()
         signature.layer.removeAllAnimations()
         artist = 0
@@ -191,6 +198,23 @@ public final class EyeGramOrbit: UIControl {
             signature.layer.cornerRadius = 9
             signature.clipsToBounds = true
             addSubview(signature)
+            frameLevel = look["level"] as? Int ?? 1
+            badgeLine.text = (look["badge"] as? String ?? "") + " · " + String(frameLevel)
+            badgeLine.font = .boldSystemFont(ofSize:10)
+            badgeLine.textColor = .white
+            badgeLine.textAlignment = .center
+            badgeLine.adjustsFontSizeToFitWidth = true
+            badgeLine.minimumScaleFactor = 0.6
+            badgeLine.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            badgeLine.layer.cornerRadius = 7
+            badgeLine.clipsToBounds = true
+            addSubview(badgeLine)
+            let base = signature.backgroundColor ?? .systemBlue
+            border.type = .conic
+            border.startPoint = CGPoint(x:0.5,y:0.5)
+            border.endPoint = CGPoint(x:1,y:0.5)
+            border.colors = [base.cgColor,UIColor.white.cgColor,base.cgColor,
+                             (frameLevel>=10 ? UIColor.systemYellow : UIColor.systemTeal).cgColor,base.cgColor]
             if !UIAccessibility.isReduceMotionEnabled {
                 let glow = CABasicAnimation(keyPath:"opacity")
                 glow.fromValue = 0.7
@@ -199,6 +223,11 @@ public final class EyeGramOrbit: UIControl {
                 glow.autoreverses = true
                 glow.repeatCount = .infinity
                 signature.layer.add(glow,forKey:"pulse")
+                let spin = CABasicAnimation(keyPath:"transform.rotation.z")
+                spin.toValue = Double.pi*2
+                spin.duration = 10
+                spin.repeatCount = .infinity
+                border.add(spin,forKey:"rotation")
             }
         }
         item = decodeGift(Collectible.self,gift)
@@ -265,6 +294,25 @@ public final class EyeGramOrbit: UIControl {
         stars.birthRate = isHidden ? 0 : 1
         let w = min(78,max(46,gap-6))
         frame = CGRect(x:center.x+radius+3,y:center.y-23,width:w,height:70)
+        badgeLine.frame = CGRect(x:0,y:70,width:w,height:15)
+        if artist>0 && !isHidden {
+            if border.superlayer !== host.layer { host.layer.insertSublayer(border,below:layer) }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            border.position = center
+            let side = radius*2+10
+            if border.bounds.width != side {
+                border.bounds = CGRect(x:0,y:0,width:side,height:side)
+                let ring = CAShapeLayer()
+                ring.path = UIBezierPath(ovalIn:border.bounds.insetBy(dx:2,dy:2)).cgPath
+                ring.fillColor = UIColor.clear.cgColor
+                ring.strokeColor = UIColor.white.cgColor
+                ring.lineWidth = frameLevel>=25 ? 4 : 2
+                if frameLevel>=10 { ring.lineDashPattern = [12,3,2,3] }
+                border.mask = ring
+            }
+            CATransaction.commit()
+        } else { border.removeFromSuperlayer() }
         signature.frame = CGRect(x:0,y:-9,width:w,height:19)
         live.frame = CGRect(x:(w-56)/2,y:0,width:56,height:56)
         stars.emitterPosition = CGPoint(x:w/2,y:25)

@@ -922,7 +922,13 @@ async function wornGift(env,user,policy){
  }
  if(row&&allowsGift(gifts[row.gift-1],user,policy,env)) result.gift=renderAsset(row);
  const look=await env.DB.prepare('SELECT l.uid,l.title,l.theme,l.track,m.tag FROM eg_look l LEFT JOIN eg_member m ON m.uid=l.uid WHERE l.uid=? AND l.public=1').bind(user.id).first();
- if(look)result.gift={...(result.gift||{}),look};
+ if(look){
+   const info=await identity(env.DB,user.id);
+   const badge=ownsPanel(user,env)?'Founder':user.role==='admin'?'Administrator':user.role==='moderator'?'Moderator':
+     policy.features['badge.developer']?'Developer':policy.features['badge.support']?'Supporter':
+     policy.features['badge.early']?'Early Supporter':info.owned>=5?'Collector':info.rank;
+   result.gift={...(result.gift||{}),look:{...look,level:info.level,badge}};
+ }
  return result;
 }
 const fields='serial,gift,holder,model,ground,motif,price,rev,created,changed,score,tier,(SELECT start FROM eg_dutch d WHERE d.serial=eg_assets.serial) AS auction';
