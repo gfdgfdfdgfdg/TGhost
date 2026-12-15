@@ -1,4 +1,4 @@
-name: Deploy EyeGram Control Worker
+name: Verify EyeGram 120 production
 
 on:
   workflow_dispatch:
@@ -58,26 +58,20 @@ jobs:
           npx wrangler d1 time-travel info eyegram-control
           npx wrangler d1 execute eyegram-control --remote --command="SELECT COUNT(*) AS accounts FROM users; SELECT COUNT(*) AS overrides FROM user_feature_overrides;"
 
-      - name: Apply D1 schema
-        working-directory: worker
-        run: npx wrangler d1 execute eyegram-control --remote --file=schema.sql
-
-      - name: Deploy Worker
-        working-directory: worker
-        run: npx wrangler deploy --keep-vars
-
       - name: Verify deployment
         working-directory: worker
         shell: bash
         run: |
           set -euo pipefail
           BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
+          curl -fsS "$BASE/health?revision=$RANDOM" | jq '{admin_revision,gifts_revision,policy_protocol}'
           for i in {1..12}; do
-            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'; then break; fi
+            if curl -fsS --max-time 10 "$BASE/health?check=$RANDOM" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'; then break; fi
             sleep 5
           done
-          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'
+          curl -fsS "$BASE/health?check=$RANDOM" | jq -e '.policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'
           code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-120' -d '{}' "$BASE/api/v2/installations")
+          echo "registration HTTP $code"; jq -r .error "$RUNNER_TEMP/check.json"
           test "$code" = 400
           jq -e '.error == "invalid_installation"' "$RUNNER_TEMP/check.json"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/admin/users")" = 401
