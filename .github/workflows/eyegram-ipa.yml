@@ -1,8 +1,8 @@
-name: EyeGram 119 admin permissions
+name: EyeGram 120 profile gifts
 on:
   workflow_dispatch:
   push:
-    branches: [eyegram/admin-119]
+    branches: [eyegram/gifts-120]
     paths: ['migration/telegram-ios/**', '.github/workflows/eyegram-ipa.yml']
 permissions:
   contents: read
@@ -20,7 +20,10 @@ jobs:
       - name: Verify control server and badge rules
         working-directory: worker
         run: |
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
           npm run check
+          node --check ../migration/telegram-ios/Vault/store.js
+          npm run test:store
           npm test
       - name: Check native policy and admin controller types before heavy dependencies
         run: |
@@ -29,6 +32,8 @@ jobs:
           from pathlib import Path
           import os
           src = Path("migration/telegram-ios/EyeGramAdminController.swift").read_text()
+          src += chr(10) + Path("migration/telegram-ios/EyeGramGifts.swift").read_text()
+          src += chr(10) + Path("migration/telegram-ios/EyeGramChaos.swift").read_text()
           start = src.index("    private static let registerOwnerLogin: Void = {")
           end = src.index("    public func activate(", start)
           src = src[:start] + "    private static let registerOwnerLogin: Void = ()" + chr(10) + src[end:]
@@ -103,13 +108,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build119-ARM64.ipa -out EyeGram119.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram119.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build120-ARM64.ipa -out EyeGram120.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram120.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram119-encrypted
+          name: EyeGram120-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram119.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram120.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7

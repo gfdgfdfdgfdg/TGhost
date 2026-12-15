@@ -166,7 +166,7 @@ admin_anchor = "        ggRegisterMenuSkeleton()"
 admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
             id: "eyegram.profile", placement: .ownSectionAfterMyProfile, order: 2,
             icon: { _ in ggSettingsTileIcon() },
-            title: { "Профиль EyeGram" },
+            title: { "Настройки EyeGram" },
             action: { context, navigationController in
                 if let screen = ggMakeMenuScreen(context: context, screen: .tab(GGMenuTabID("eyegram.profile")), focusRowId: nil) {
                     navigationController?.pushViewController(screen)
@@ -190,7 +190,7 @@ admin_row = """        GGSettingsTabHooks.rows.register(GGSettingsTabRow(
 """
 assert admin_anchor in settings_ui, "EyeGram admin row anchor changed"
 admin_registration = """        GGMenuRegistry.register(tab: GGMenuTabDescriptor(
-                    id: GGMenuTabID("eyegram.profile"), parent: .root, title: { "Профиль EyeGram" }
+                    id: GGMenuTabID("eyegram.profile"), parent: .root, title: { "Настройки EyeGram" }
                 ))
                 GGMenuRegistry.register(section: GGMenuSectionDescriptor(
                     id: GGMenuSectionID("eyegram.sync"),
@@ -309,6 +309,7 @@ def insert_mark(anchor, addition):
 insert_mark("    let titleCredibilityIconView: ComponentHostView<Empty>", """
     private let eyeMarks = EyeGramProfileMarks()""")
 insert_mark("        self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.titleExpandedCredibilityIconView)", """
+        self.titleNode.stateNode(forKey: TitleNodeStateRegular)?.view.addSubview(self.eyeMarks.orbit.jewel)
         self.titleNode.stateNode(forKey: TitleNodeStateRegular)?.view.addSubview(self.eyeMarks.regular)
         self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.eyeMarks.expanded)""")
 insert_mark("            titleConstrainedSize.width -= 60.0" + chr(10) + "        }", """
@@ -326,10 +327,18 @@ insert_mark("        // GHOST: room for a feature's mark after the name keeps th
             let otherExpandedMarks = GGPeerInfoHooks.resolvedTitleTrailingInset(context: self.context, peer: peer, isSettings: self.isSettings, titleHeight: titleExpandedSize.height)
             let dx = -10.0 * (self.navigationTransition?.fraction ?? 0.0)
             transition.updateFrame(view: self.eyeMarks.regular, frame: CGRect(x: nextIconX + otherMarks + 4 + dx, y: floor((titleSize.height - 22) / 2), width: 22, height: 22))
+            self.eyeMarks.orbit.jewel.frame = CGRect(x: nextIconX + otherMarks + 28 + dx, y: floor((titleSize.height - 22) / 2), width: 22, height: 22)
             transition.updateFrame(view: self.eyeMarks.expanded, frame: CGRect(x: nextExpandedIconX + otherExpandedMarks + 4, y: floor((titleExpandedSize.height - 22) / 2), width: 22, height: 22))
         }""")
 insert_mark("        transition.updateFrameAdditive(node: self.avatarListNode, frame: CGRect(origin: apparentAvatarFrame.center, size: CGSize()))", """
+        self.eyeMarks.orbit.position(in: self.view, center: self.avatarClippingNode.view.convert(apparentAvatarFrame.center, to: self.view), radius: apparentAvatarFrame.width/2, visible: apparentAvatarFrame.width > 60 && !self.isAvatarExpanded && !(self.state?.isEditing ?? false) && self.navigationTransition == nil)
+        self.eyeMarks.chaos.position(in:self.view,center:self.avatarClippingNode.view.convert(apparentAvatarFrame.center, to:self.view),diameter:apparentAvatarFrame.width,visible:!self.isAvatarExpanded && !(self.state?.isEditing ?? false) && self.navigationTransition == nil)
         self.eyeMarks.place(on: self.avatarListNode.layer, size: apparentAvatarFrame.width, visible: !self.isAvatarExpanded && !(self.state?.isEditing ?? false) && self.navigationTransition == nil)""")
+insert_mark("    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {", """
+        let chaosLayer = self.eyeMarks.chaos
+        if chaosLayer.superview != nil, let button = chaosLayer.hitTest(chaosLayer.convert(point,from:self.view), with:event) { return button }
+        let giftButton = self.eyeMarks.orbit
+        if !giftButton.isHidden && giftButton.superview != nil && giftButton.frame.contains(point) { return giftButton }""")
 tint_anchor = "self.titleNode.updateTintColor(color: navigationContentsPrimaryColor, transition: navigationTransition)"
 assert header_text.count(tint_anchor) == 1
 header_text = header_text.replace(tint_anchor,"self.titleNode.updateTintColor(color: self.eyeMarks.tint ?? navigationContentsPrimaryColor, transition: navigationTransition)")
@@ -339,7 +348,7 @@ header.write_text(header_text + chr(10) + marks.removeprefix("import UIKit"))
 # Copy the audited native administrator screens into the upstream module.
 admin_native_source = root / "migration/telegram-ios/EyeGramAdminController.swift"
 admin_native_target = source / "Ghostgram/GGSettingsUI/Sources/Screens/EyeGramAdminController.swift"
-admin_native_target.write_text(admin_native_source.read_text(encoding="utf-8"), encoding="utf-8")
+admin_native_target.write_text(admin_native_source.read_text(encoding="utf-8") + chr(10) + (admin_native_source.parent / "EyeGramGifts.swift").read_text() + chr(10) + (admin_native_source.parent / "EyeGramChaos.swift").read_text(), encoding="utf-8")
 
 # Replace remaining user-facing legacy brand strings without renaming internal
 # Ghostgram modules, Swift types, imports or filesystem paths.
@@ -436,7 +445,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=119", "--configuration=release_arm64"]
+           "--buildNumber=120", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -453,7 +462,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build119-ARM64.ipa"
+    target = out / "EyeGram-13.0-build120-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -481,6 +490,10 @@ try:
         return "Payload/" + app_directories.pop() + "/"
 
     with zipfile.ZipFile(target, "a", compression=zipfile.ZIP_DEFLATED) as z:
+        vault = admin_native_source.parent / "Vault"
+        assets = [f"{i}.png" for i in range(100)] + ["index.html", "store.css", "store.js"]
+        for asset in assets:
+            z.writestr(payload_app_prefix(z) + "Vault/" + asset, (vault / asset).read_bytes())
         z.writestr(payload_app_prefix(z) + "ThirdPartyLicenses.txt", "".join(notices))
         z.writestr(payload_app_prefix(z) + "EyeGramControl.json", json.dumps({
             "api_base_url": "https://eyegram-control.fun-pay-traikmen.workers.dev",
@@ -495,7 +508,7 @@ try:
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
-        assert str(info.get("CFBundleVersion")) == "119", "Unexpected build number"
+        assert str(info.get("CFBundleVersion")) == "120", "Unexpected build number"
         assert info.get("MinimumOSVersion")
         executable = info.get("CFBundleExecutable", "Telegram")
         assert app_prefix + executable in names, "Missing app executable"

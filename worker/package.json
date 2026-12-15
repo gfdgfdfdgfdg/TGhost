@@ -4,9 +4,11 @@
   "version": "1.0.0",
   "scripts": {
     "check": "node --check src/worker.js",
+    "test:store": "node tests/store.dom.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
+    "jsdom": "26.1.0",
     "wrangler": "4.50.0"
   },
   "type": "module"

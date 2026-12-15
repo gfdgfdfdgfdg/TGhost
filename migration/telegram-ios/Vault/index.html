@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; img-src 'self' file: data:; style-src 'self' file: 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>EyeGram • Подарки</title><link rel="stylesheet" href="store.css"></head>
+<body><main>
+<header><strong>EyeGram <span>Подарки</span></strong><b id="balance"></b><button data-a="close" aria-label="Закрыть">×</button></header>
+<nav></nav><section id="options"></section>
+<div class="line"><small id="count"></small><select id="sort" aria-label="Сортировка">
+<option value="new">Сначала новые</option><option value="low">Дешевле</option><option value="high">Дороже</option><option value="rare">Реже</option><option value="number">По номеру</option></select></div>
+<section id="grid"></section><div id="pages"></div>
+</main><div id="veil" hidden><article></article></div>
+<div id="confirm" hidden><section></section></div><div id="notice" role="status" hidden></div>
+<script src="store.js"></script></body></html>

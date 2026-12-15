@@ -94,7 +94,7 @@ final class EyeGramAdminAPI {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("eyegram-ios-119", forHTTPHeaderField: "X-EyeGram-Client")
+        request.setValue("eyegram-ios-120", forHTTPHeaderField: "X-EyeGram-Client")
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
         if let token = bearer { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         let activeSession = session
@@ -415,6 +415,7 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
         tableView.deselectRow(at: indexPath, animated: true)
         guard authenticated, users.indices.contains(indexPath.row) else { return }
         let detail = EyeGramUserAdminController(user: users[indexPath.row])
+        detail.chaosOwner = isOwner
         detail.rights = rights
         let selected = users[indexPath.row]
         detail.canChangeStatus = selected["can_change_status"] as? Bool ?? false
@@ -429,6 +430,37 @@ final class EyeGramAdminViewController: UITableViewController, UISearchResultsUp
 final class EyeGramUserAdminController: UITableViewController {
     private var user: [String: Any]
     var rights = Set<String>()
+    var chaosOwner = false
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if chaosOwner && user["role"] as? String == "admin" {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title:"CHAOS",style:.plain,target:self,action:#selector(approveChaos))
+        }
+    }
+
+    @objc private func approveChaos() {
+        guard chaosOwner else { return }
+        let dialog = UIAlertController(title:"Привязка CHAOS ENGINE",
+            message:"Сверьте Telegram ID администратора EyeGram №" + String(userId) + " по его профилю. Введите ID вручную. Это разрешит администратору оформлять именно этот профиль.",
+            preferredStyle:.alert)
+        dialog.addTextField { field in field.placeholder = "Telegram User ID"; field.keyboardType = .numberPad }
+        dialog.addAction(UIAlertAction(title:"Отмена",style:.cancel))
+        dialog.addAction(UIAlertAction(title:"Подтвердить",style:.default) { [weak self,weak dialog] _ in
+            guard let self = self,let tid = dialog?.textFields?.first?.text,!tid.isEmpty else { return }
+            EyeGramAdminAPI.shared.request("api/admin/chaos/approve",method:"POST",
+                body:["userId":self.userId,"telegramId":tid]) { [weak self] result in
+                let msg:String
+                switch result {
+                case .success: msg = "Telegram ID привязан."
+                case .failure: msg = "Не удалось привязать ID. Проверьте роль, синхронизацию профиля и занятость номера."
+                }
+                let alert = UIAlertController(title:"CHAOS ENGINE",message:msg,preferredStyle:.alert)
+                alert.addAction(UIAlertAction(title:"Готово",style:.default))
+                self?.present(alert,animated:true)
+            }
+        })
+        present(dialog,animated:true)
+    }
     var canChangeStatus = false
     var canAssignRole = false
     var canChangeRole = false
@@ -646,7 +678,7 @@ public final class EyeGramAccess: NSObject {
     private static let registerOwnerLogin: Void = {
         GGMenuRegistry.register(GGMenuRow(
             id: "eyegram.premium", section: GGMenuSectionID("eyegram.sync"), order: 0,
-            title: { "EyeGram Premium" }, subtitle: { "Мой профиль, оформление и обновления" },
+            title: { "Оформление EyeGram" }, subtitle: { "Живые профили, Premium и видимость" },
             icon: .system("sparkles"),
             kind: .action({ menu in
                 let account = String(menu.context.account.peerId.id._internalGetInt64Value())
@@ -741,7 +773,7 @@ public final class EyeGramAccess: NSObject {
         let hidden = defaults.bool(forKey: key + ".hide")
         let style = defaults.string(forKey: key + ".style") ?? "plain"
         let info: [String: Any] = ["badge_key": hidden ? "" : Self.badgeKey(id),
-                                   "badge_hidden": hidden, "profile_style": style, "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "119",
+                                   "badge_hidden": hidden, "profile_style": style, "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "120",
                                    "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""]
         let finish: (Result<[String: Any], Error>) -> Void = { [weak self] result in
             guard let self = self, requestGeneration == self.generation else { return }
@@ -866,13 +898,20 @@ extension EyeGramAccess {
         SHA256.hash(data: Data(("EyeGram.profile.v1:" + value).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    public func readBadge(account: String, peer: String, finish: @escaping (String?, String) -> Void) {
+    public func readBadge(account: String, peer: String, finish: @escaping (String?, String, [String:Any]?) -> Void) {
         if account == peer && isCurrent(account) && !locked && validUntil > ProcessInfo.processInfo.systemUptime {
             let d = UserDefaults.standard
             let key = "EyeGram.Installation." + account
             let badge = d.bool(forKey: key + ".hide") ? nil : d.string(forKey: key + ".badge")
             let style = d.bool(forKey: key + ".premium") ? d.string(forKey: key + ".style") : nil
-            finish(badge, style ?? "plain")
+            let visible = !d.bool(forKey:key + ".hide")
+            finish(badge, style ?? "plain", nil)
+            if visible {
+                giftCall(account,body:["action":"current"]) { json in
+                    guard let json = json else { return }
+                    finish(json["badge"] as? String ?? badge, style ?? "plain", json["gift"] as? [String:Any])
+                }
+            }
             return
         }
         guard isCurrent(account), !locked,
@@ -881,7 +920,7 @@ extension EyeGramAccess {
         EyeGramAdminAPI.access.request("api/v2/badges/read", method: "POST",
             body: ["key": Self.badgeKey(peer)], bearer: token) { [weak self] reply in
             guard let self = self, self.generation == current, self.isCurrent(account) else { return }
-            if case let .success(value) = reply { finish(value["badge"] as? String, value["style"] as? String ?? "plain") }
+            if case let .success(value) = reply { finish(value["badge"] as? String, value["style"] as? String ?? "plain", value["gift"] as? [String:Any]) }
         }
     }
 }
@@ -907,8 +946,6 @@ private struct EyeGramStudio: SwiftUI.View {
     @State private var pending = false
     @State private var bulletin = ""
     @State private var build = 0
-    @State private var glass = 0.25
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var minutes = 0
     @State private var identity = ""
     private let themes = ["plain", "aurora", "sunset", "ocean"]
@@ -920,7 +957,6 @@ private struct EyeGramStudio: SwiftUI.View {
         let key = "EyeGram.Installation." + account
         if initial {
             style = d.string(forKey: key + ".style") ?? "plain"
-            glass = d.object(forKey: key + ".glass") as? Double ?? 0.25
             hidden = d.bool(forKey: key + ".hide")
         }
         premium = d.bool(forKey: key + ".premium")
@@ -933,30 +969,16 @@ private struct EyeGramStudio: SwiftUI.View {
         build = d.integer(forKey: key + ".build")
     }
 
-    private var card: some SwiftUI.View {
-        let index = premium ? (themes.firstIndex(of: style) ?? 0) : 0
-        return ZStack {
-            LinearGradient(gradient: Gradient(colors: palettes[index]), startPoint: .topLeading, endPoint: .bottomTrailing)
-            Circle().fill(Color.white.opacity(0.22)).frame(width: 145, height: 145).offset(x: 110, y: -38)
-            if !reduceTransparency {
-                EyeGramGlass().opacity(glass)
-            }
-            Color.black.opacity(0.32)
-        }.clipped()
-    }
-
     var body: some SwiftUI.View {
         NavigationView {
             List {
-                VStack(alignment: .leading, spacing: 10) {
-                    Image(systemName: "eye.fill").font(.largeTitle)
-                    Text(premium ? "Premium активен" : "Стандартный профиль").font(.headline)
+                Section(header: Text("Мой профиль Telegram")) {
+                    Text("Чтобы закрепить подарок, откройте «Мой профиль» и нажмите на значок рядом с аватаром.").font(.footnote)
+                    Text(premium ? "EyeGram Premium активен" : "Стандартный доступ")
                     Text(identity).font(.footnote)
                     Text("Сегодня в EyeGram • " + String(minutes) + " мин").font(.footnote)
-                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                    .foregroundColor(.white)
-                    .background(card)
-                    .cornerRadius(18)
+                }
+                ChaosSettings(account:account)
                 Section(header: Text("Оформление профиля")) {
                     ForEach(0..<4, id: \.self) { i in
                         Button(action: {
@@ -975,25 +997,18 @@ private struct EyeGramStudio: SwiftUI.View {
                     }
                     Text(premium ? "Для цветной темы отключите «Скрыть бейдж и оформление»." : "Доступ к темам выдаёт администратор EyeGram.").font(.footnote)
                 }
-                if !reduceTransparency {
-                    Section(header: Text("Размытие карточки")) {
-                        Slider(value: $glass, in: 0...1, onEditingChanged: { editing in
-                            if !editing { UserDefaults.standard.set(glass, forKey: "EyeGram.Installation." + account + ".glass") }
-                        }).accessibility(label: Text("Размытие карточки"))
-                    }
-                }
                 Section(header: Text("Видимость")) {
-                    Toggle("Скрыть бейдж и оформление", isOn: Binding(get: { hidden }, set: { hidden = $0; save() }))
-                    Text("Настройка действует для этой установки. Для поиска бейджей сервер получает хеши ID профилей.").font(.footnote)
+                    Toggle("Скрыть бейдж, подарок и тему", isOn: Binding(get: { hidden }, set: { hidden = $0; save() }))
+                    Text("Публикация CHAOS ENGINE управляется отдельно. Для поиска оформления сервер получает хеши ID профилей.").font(.footnote)
                     if pending { Text("Ожидаем подтверждения сервера").font(.footnote) }
                 }
                 Section(header: Text("Новости и обновления")) {
                     if !bulletin.isEmpty { Text(bulletin) }
-                    let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "119"
+                    let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "120"
                     Text("Установлена сборка " + current)
                     if build > (Int(current) ?? 0) { Text("Доступна сборка " + String(build)).foregroundColor(.blue) }
                 }
-            }.listStyle(GroupedListStyle()).navigationBarTitle("EyeGram Premium", displayMode: .inline)
+            }.listStyle(GroupedListStyle()).navigationBarTitle("Оформление EyeGram", displayMode: .inline)
             .navigationBarItems(trailing: Button("Готово") { presentation.wrappedValue.dismiss() })
         }.navigationViewStyle(StackNavigationViewStyle())
         .onAppear { refresh(true) }
@@ -1062,11 +1077,4 @@ extension EyeGramAdminViewController {
         a.addAction(UIAlertAction(title: "OK", style: .default))
         present(a, animated: true)
     }
-}
-
-private struct EyeGramGlass: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIVisualEffectView {
-        UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-    }
-    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {}
 }

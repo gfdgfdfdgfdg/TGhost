@@ -1,0 +1,70 @@
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+:root{color-scheme:dark;background:#0d0e11;color:#f6f7fa;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--accent:#a9d8fa}
+body{margin:0}main{max-width:930px;margin:auto;padding:calc(10px + env(safe-area-inset-top)) 12px calc(28px + env(safe-area-inset-bottom))}
+button,input,select{font:inherit;color:inherit;background:#202229;border:0;border-radius:10px;padding:10px;min-width:0;cursor:pointer}
+button{font-weight:550;touch-action:manipulation;transition:transform .17s,background .17s}
+button:active{transform:scale(.965)}button:disabled{opacity:.5}
+header,.line,nav,#pages,.tools,.actions{display:flex;align-items:center;gap:7px}
+header{margin-bottom:14px}strong{font-size:20px;letter-spacing:-.6px;flex:1}
+span,small,summary,label{color:#a6aab6}header b{color:var(--accent);font-size:13px}
+header button,.tools button{border-radius:50%;width:36px;height:36px;padding:0;font-size:22px}
+nav{border-bottom:1px solid #25272d;justify-content:space-between;margin-bottom:12px}
+nav button{background:none;color:#a6aab6;padding:10px 0;border-radius:0;font-size:14px}
+nav .on{color:white;border-bottom:2px solid var(--accent)}
+#options input,#options select,#confirm input{width:100%;font-size:16px}
+summary{cursor:pointer;padding:11px 0;font-size:14px}
+.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;font-size:12px}
+.filters :is(select,input){margin-top:4px} 
+.line{justify-content:space-between;margin:3px 0 11px}.line select{background:transparent;font-size:13px;padding:6px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.art{isolation:isolate;position:relative;overflow:hidden;text-align:center;background:radial-gradient(ellipse at 48% 46%,#ffffff43,transparent 58%),linear-gradient(145deg,#fff1,transparent 35%,#07070d65),var(--base)}
+.art:before,.art:after,.shine{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none}
+.art:before{background:var(--pattern) repeat center/var(--tile,55px);opacity:.11;transform:rotate(-18deg) scale(1.38);filter:grayscale(1) brightness(.42)}
+.art:after{background:var(--grain);opacity:.07}
+.card{border-radius:13px;padding:22px 4px 9px;min-height:129px}
+.card:not(.edition){background:linear-gradient(145deg,#292c34,#191a21)}
+.card:not(.edition):before{opacity:0}
+.card img{width:75%;height:auto;aspect-ratio:1;object-fit:contain;display:block;margin:auto;filter:drop-shadow(0 5px 5px #0005)}
+.card small,.card b{display:block;color:white;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small{font-size:11px;margin:6px 0}.card b{font-size:11px;margin:auto;background:#070a1160;border-radius:14px;padding:4px 6px;width:fit-content;max-width:100%}
+.card i,.card em{position:absolute;top:7px;font:600 10px -apple-system,Arial;font-variant-numeric:tabular-nums}
+.card i{left:8px;width:10px;height:10px;transform:rotate(45deg);border:2px solid var(--gem);border-radius:3px}
+.card em{right:7px}
+#pages{justify-content:center;margin-top:18px}
+#veil,#confirm{position:fixed;inset:0;background:#000a;display:flex;align-items:flex-end;justify-content:center;z-index:3}
+article,#confirm section{background:#121318;max-width:486px;width:100%;border-radius:20px 20px 0 0;max-height:96%;overflow:auto;overscroll-behavior:contain;padding-bottom:calc(18px + env(safe-area-inset-bottom))}
+.hero{padding:24px 12px 19px;--tile:86px}
+.tools{position:absolute;top:12px;right:12px;z-index:2}.tools button{background:#11151b55}
+.object{position:relative;width:min(52vw,24vh,224px);margin:8px auto 10px;aspect-ratio:1}
+.object img{width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 12px 10px #0005)}
+.shine{z-index:1;background:linear-gradient(115deg,transparent 38%,#ffffffa1 48%,transparent 55%) no-repeat 160% 0/300% 100%;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat;animation:light 6s ease infinite}
+.eye .shine,.chip .shine{background:radial-gradient(circle,#d8fbffcc,transparent 25%);animation:pulse 3s ease-in-out infinite}
+.chip .shine{background:linear-gradient(90deg,transparent,#87e0ff88,transparent)}
+.ember .shine{background:radial-gradient(circle at 12% 90%,#ff7b32df,transparent 16%);animation:pulse 1.8s infinite}
+@keyframes light{0%,55%{background-position:160% 0}90%,100%{background-position:-50% 0}}
+@keyframes pulse{0%,100%{opacity:.1}50%{opacity:.86}}
+h2{font-size:21px;margin:6px 0}h2 span{color:#fffc;font-size:16px}
+.hero b{font-size:13px}table{border-collapse:collapse;width:100%;font-size:14px}
+td{padding:11px 0;border-bottom:1px solid #ffffff12}td:first-child{color:#a6aab6;width:36%}
+td b{display:inline-block;background:#87bebd18;color:#b9e2ef;font-size:11px;padding:3px 5px;border-radius:6px}
+.info{padding:6px 16px}.info p{font-size:13px;color:#b7bcc7;line-height:1.45}
+.actions{flex-wrap:wrap;margin-top:14px}.actions button{flex:1 0 auto;padding:13px}
+.primary{background:#b4dbf8;color:#112234}
+#confirm{align-items:center;padding:18px}#confirm section{max-width:360px;padding:18px;border-radius:16px}
+#notice{position:fixed;z-index:6;left:50%;transform:translateX(-50%);bottom:calc(25px + env(safe-area-inset-bottom));background:#323642;border-radius:14px;padding:14px;text-align:center;width:max-content;max-width:90%}
+@media(min-width:620px){#grid{grid-template-columns:repeat(5,minmax(0,1fr))}#veil{align-items:center}article{border-radius:20px}.card small,.card b{font-size:13px}}
+@media(max-width:355px){strong{font-size:16px}nav button{font-size:12px}#grid{gap:5px}.card small{font-size:10px}}
+@media(hover:hover){button:hover{transform:translateY(-2px);filter:brightness(1.1)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.shine{display:none}}
+
+@supports not (aspect-ratio:1){
+ .object{height:min(52vw,24vh,224px)}
+ .card img{height:22vw;max-height:135px}
+}
+@media(prefers-reduced-motion:no-preference){
+ .flame .shine{background:radial-gradient(ellipse at 55% 11%,#ffe8aa,transparent 23%);animation:flicker 1.1s infinite alternate}
+ .ember:after{content:"";position:absolute;top:3%;left:5%;width:35%;height:62%;background:radial-gradient(ellipse,#e0e7f868,transparent 65%);filter:blur(7px);animation:smoke 4s infinite ease-out}
+}
+@keyframes flicker{0%,60%{opacity:.34}27%,79%{opacity:.8}100%{opacity:.6}}
+@keyframes smoke{0%{opacity:0;transform:translate(0,20%)}38%{opacity:.6}100%{opacity:0;transform:translate(12%,-40%) scale(1.3)}}

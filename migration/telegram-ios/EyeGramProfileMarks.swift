@@ -177,12 +177,14 @@ private final class EyeGramProfileMarks: NSObject {
         }
     }
 
+    let chaos = EyeGramChaosView(frame:.zero)
+    let orbit = EyeGramOrbit(frame:.zero)
     let regular = EyeGramMark(frame: .zero)
     let expanded = EyeGramMark(frame: .zero)
     private var key = ""
     private var revision = 0
     private var invalidate: (() -> Void)?
-    var width: CGFloat { regular.isHidden ? 0 : 26 }
+    var width: CGFloat { regular.isHidden ? 0 : (orbit.jewel.image == nil ? 26 : 50) }
 
     override init() {
         super.init()
@@ -194,6 +196,7 @@ private final class EyeGramProfileMarks: NSObject {
     @objc private func reload() {
         revision += 1
         key = ""
+        orbit.clear()
         theme("plain")
         regular.show(nil)
         expanded.show(nil)
@@ -202,17 +205,21 @@ private final class EyeGramProfileMarks: NSObject {
 
     func bind(_ account: String, _ peer: String, invalidate: @escaping () -> Void) {
         self.invalidate = invalidate
+        chaos.bind(account:account,peer:peer)
         let next = account + ":" + peer
         guard key != next else { return }
         key = next
         revision += 1
+        orbit.clear()
         theme("plain")
         regular.show(nil)
         expanded.show(nil)
         guard !peer.isEmpty else { return }
         let request = revision
-        let finish: (String?, String) -> Void = { [weak self] value, style in
+        orbit.configure(account:account,mine:account == peer,gift:nil)
+        let finish: (String?, String, [String:Any]?) -> Void = { [weak self] value, style, gift in
             guard let self = self, self.revision == request, let role = value, ["admin","member","moderator","developer","early","support"].contains(role) else { return }
+            self.orbit.configure(account:account,mine:account == peer,gift:gift)
             self.theme(style)
             self.regular.show(value)
             self.expanded.show(value)

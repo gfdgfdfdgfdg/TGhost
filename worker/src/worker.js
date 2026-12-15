@@ -1,3 +1,4 @@
+import { chaosSchema, chaosRequest } from './chaos.js';
 const encoder = new TextEncoder();
 const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium','eyegram.premium','badge.developer','badge.early','badge.admin','badge.moderator','badge.support']);
 const badgeKeys = [...supportedFeatures].filter(k=>k.startsWith('badge.'));
@@ -18,8 +19,13 @@ async function route(request, env) {
   const path = url.pathname;
   const origin = request.headers.get('Origin');
   if (request.method !== 'GET' && origin && origin !== url.origin) return json({error:'invalid_origin'},403);
+  if(path==='/api/v2/chaos/read'||path==='/api/v2/chaos/editor'){
+    await ensureRuntimeSchema(env);
+    return chaosRequest(request,env,null,{json,sha256,bearer,policyForUser,ownsPanel,auditStatement});
+  }
+  if(request.method==='POST' && path==='/api/v2/gifts')return giftAction(request,env);
   if (request.method === 'POST' && path === '/api/v2/badges/read') return readBadge(request,env);
-  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, policy_protocol: 2 });
+  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, gifts_revision:120, policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
   if (request.method === 'GET' && path === '/admin') return html(adminPage());
@@ -30,6 +36,7 @@ async function route(request, env) {
   if (path.startsWith('/api/admin/')) {
     const actor = await requireSession(request, env, 'admin');
     if (actor instanceof Response) return actor;
+    if(path==='/api/admin/chaos/approve')return chaosRequest(request,env,actor,{json,sha256,bearer,policyForUser,ownsPanel,auditStatement});
     if (path === '/api/admin/overview') {
       if (request.method === 'GET') {
         const stats=await env.DB.prepare(`SELECT COUNT(*) total,
@@ -425,7 +432,7 @@ async function installationHeartbeat(request, env, suppliedBody, suppliedToken) 
   const policy=await policyForUser(env,user);
   const mark=await env.DB.prepare('SELECT profile_key,style FROM profile_marks WHERE device=?').bind(registration.id).first();
   const synced=body.badge_hidden===true ? !mark : !!mark && mark.profile_key===body.badge_key && mark.style===body.profile_style;
-  const profile={synced,hidden:!mark,style:mark?.style||'plain',badge:displayBadge(user,policy)};
+  const profile={synced,hidden:!mark,style:mark?.style||'plain',badge:displayBadge(user,policy),...await wornGift(env,user,policy)};
   return json({ok:true,profile,notice:await notice(env),owner_login:ownsPanel(user,env),policy},200,{'Cache-Control':'private, no-store'});
 }
 
@@ -455,6 +462,10 @@ async function ensureRuntimeSchema(env) {
     await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('eyegram.premium','EyeGram Premium','Profile themes',0)").run();
     await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('badge.developer','Developer','Profile badge',0),('badge.early','Early member','Profile badge',0)").run();
     await env.DB.prepare("INSERT OR IGNORE INTO feature_catalog(feature_key,title,description,default_enabled) VALUES('badge.admin','Admin','Display only',0),('badge.moderator','Moderator','Display only',0),('badge.support','Supporter','Display only',0)").run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS eg_collection(serial INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),gift INTEGER NOT NULL,paid INTEGER NOT NULL CHECK(paid>=0),UNIQUE(user_id,gift))').run();
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS eg_pins(user_id INTEGER PRIMARY KEY REFERENCES users(id),gift INTEGER,emblem TEXT)').run();
+    await chaosSchema(env.DB);
+    await upgradeGifts(env.DB);
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_credentials (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,
       permissions_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
@@ -691,7 +702,7 @@ async function readBadge(request,env) {
     if (policy.blocked) continue;
     const badge=displayBadge(target,policy);
     const premium=policy.features['eyegram.premium']===true && policy.features['appearance.premium']===true;
-    return json(premium?{badge,style:target.profile_style,premium:true}:{badge});
+    return json({badge,...(premium?{style:target.profile_style,premium:true}:{}),...await wornGift(env,target,policy)});
   }
   return json({badge:null});
 }
@@ -704,4 +715,214 @@ function displayBadge(target,policy) {
   if(effectiveStatus(target)!=='active'||policy.blocked) return 'member';
   const assigned=badgeKeys.find(k=>policy.features[k]);
   return assigned?assigned.slice(6):target.role==='user'?'member':target.role;
+}
+
+function allowsGift(g,user,policy,env) {
+  return !!g && effectiveStatus(user)==='active' && !policy.blocked &&
+    (ownsPanel(user,env)||g.gate==='public'||(g.gate==='admin'&&user.role==='admin')||
+    (g.gate==='developer'&&policy.features['badge.developer']===true)||
+    (g.gate==='premium'&&policy.features['eyegram.premium']===true));
+}
+// Issuance weights are percentages, not observed frequencies.
+const titles=["Cuban Cigar","Black Lighter","Golden Skull","Mafia Ring","Black Rose","Ace of Spades","Phantom Mask","Silver Chain","Vinyl Record","Vintage Microphone","Evil Vision","Cyber Eye","Blood Eye","Eternal Eye","Glitch Eye","Dead Eye","Golden Vision","Dragon Eye","Cat Eye","Winged Eye","Zero Day","Root Access","Ghost Terminal","Dark Web","Encrypted Drive","Glitch Skull","Anonymous","Black Circuit","Cyber drone","Signal satellite","Royal Watch","Obsidian Crown","Diamond Ring","Golden Vault","Black Card","Royal Signet","Midnight Perfume","Leather bag","Jeweled chalice","Royal fountain pen","Forbidden Book","Cursed Coin","Phantom Hourglass","Dark Relic","Soul Mirror","Raven","Blood Moon","Oracle candle","Bone serpent","Alchemist"];
+const collections=['Underground','Eye','Hacker','Luxury','Mystic'];
+const models=['Noir','Imperial'];
+const grounds='Obsidian|Blood Red|Deep Ocean|Toxic Green|Midnight|Dark Emerald|Royal Purple|Champagne Gold|Carbon|Frozen Blue|Crimson|Graphite|Antique Bronze|Arctic|Black Cherry|Lemongrass'.split('|');
+const motifs='Eyes|Skulls|Keys|Crowns|Chains|Ravens|Cards|Roses|Chips|Masks'.split('|');
+const tiers=['Common','Uncommon','Rare','Epic','Legendary','Mythic'];
+const supply=50000;
+function odds(c){
+  function rotate(values,offset){return values.map((_,i)=>values[(i+offset)%values.length]);}
+  const rare=[20,14,24,10,16][c];
+  return [[100-rare,rare],rotate([20,15,12,10,8,7,6,5,4,3,3,2,2,1.5,1,0.5],c*3),
+    rotate([25,20,16,12,10,7,5,3,1.5,0.5],c*2)];
+}
+function draw(weights){
+  let n;
+  do n=crypto.getRandomValues(new Uint16Array(1))[0];while(n>=65000);
+  n%=1000;
+  return weights.findIndex(w=>(n-=w*10)<0);
+}
+function attributes(g,m,b,p){
+  const chances=[m,b,p].map((v,i)=>g.weights[i][v]);
+  const score=chances.reduce((x,y)=>x*y,1);
+  const tier=[5000,1500,300,50,5].filter(n=>score<n).length;
+  return {model:m,ground:b,motif:p,chances,score,tier};
+}
+const gifts=titles.map((name,index)=>{
+ const id=index+1,c=Math.floor(index/10),series=Math.floor(index/5);
+ const gate=series===8?'developer':series===9?'admin':index%5===4?'premium':'public';
+ const value=50+series*120+(index%5)*25;
+ return {id,name,c,gate,value,cost:gate==='public'&&index%5!==0?value:0,weights:odds(c)};
+});
+const ddl=[
+`CREATE TABLE IF NOT EXISTS eg_assets(
+ serial INTEGER PRIMARY KEY AUTOINCREMENT, gift INTEGER NOT NULL CHECK(gift BETWEEN 1 AND 50),
+ origin INTEGER NOT NULL REFERENCES users(id), holder INTEGER NOT NULL REFERENCES users(id),
+ model INTEGER NOT NULL, ground INTEGER NOT NULL, motif INTEGER NOT NULL,
+ score REAL NOT NULL, tier INTEGER NOT NULL, paid INTEGER NOT NULL CHECK(paid>=0),
+ created INTEGER NOT NULL DEFAULT (unixepoch()), changed INTEGER NOT NULL DEFAULT (unixepoch()),
+ price INTEGER CHECK(price BETWEEN 1 AND 1000000), rev INTEGER NOT NULL DEFAULT 0,
+ nonce TEXT NOT NULL, UNIQUE(origin,nonce))`,
+'CREATE INDEX IF NOT EXISTS eg_holder ON eg_assets(holder,serial)',
+'CREATE INDEX IF NOT EXISTS eg_sale ON eg_assets(price,serial)',
+'CREATE INDEX IF NOT EXISTS eg_supply ON eg_assets(gift)',
+`CREATE TABLE IF NOT EXISTS eg_events(serial INTEGER NOT NULL REFERENCES eg_assets(serial),rev INTEGER NOT NULL,
+ sender INTEGER,recipient INTEGER,kind TEXT NOT NULL,amount INTEGER NOT NULL,stamp INTEGER NOT NULL DEFAULT(unixepoch()),PRIMARY KEY(serial,rev))`,
+'CREATE INDEX IF NOT EXISTS eg_in ON eg_events(recipient,kind)',
+'CREATE INDEX IF NOT EXISTS eg_out ON eg_events(sender,kind)',
+'CREATE TABLE IF NOT EXISTS eg_display(user_id INTEGER PRIMARY KEY,serial INTEGER UNIQUE REFERENCES eg_assets(serial))',
+`CREATE TRIGGER IF NOT EXISTS eg_immutable BEFORE UPDATE OF serial,origin,gift,model,ground,motif,score,tier,paid,nonce,created ON eg_assets BEGIN
+ SELECT RAISE(ABORT,'immutable gift attributes');
+ END`,
+`CREATE TRIGGER IF NOT EXISTS eg_mint AFTER INSERT ON eg_assets BEGIN
+ INSERT INTO eg_events(serial,rev,recipient,kind,amount) VALUES(new.serial,0,new.holder,'mint',new.paid);
+ END`,
+`CREATE TRIGGER IF NOT EXISTS eg_trade AFTER UPDATE ON eg_assets BEGIN
+ INSERT INTO eg_events(serial,rev,sender,recipient,kind,amount) VALUES(new.serial,new.rev,old.holder,new.holder,
+ CASE WHEN new.holder!=old.holder THEN CASE WHEN old.price IS NULL THEN 'send' ELSE 'buy' END
+ WHEN new.price IS NULL THEN 'cancel' WHEN old.price IS NULL THEN 'sell' ELSE 'reprice' END,
+ COALESCE(new.price,old.price,0));
+ DELETE FROM eg_display WHERE serial=new.serial AND user_id!=new.holder;
+ END`,
+`CREATE TABLE IF NOT EXISTS eg_upgrades(id INTEGER PRIMARY KEY)`];
+async function upgradeGifts(db){
+ for(const sql of ddl)await db.prepare(sql).run();
+ if(await db.prepare('SELECT id FROM eg_upgrades WHERE id=1').first())return;
+ // Reserve legacy numbers before allowing any new issuance. One atomic migration.
+ await db.batch([
+ db.prepare(`INSERT OR IGNORE INTO eg_assets(serial,gift,origin,holder,model,ground,motif,paid,nonce,score,tier)
+ SELECT serial,gift,user_id,user_id,0,0,0,paid,'base:'||gift,
+ CASE CAST((gift-1)/10 AS INTEGER) ${gifts.filter(g=>g.id%10===1).map(g=>'WHEN '+g.c+' THEN '+attributes(g,0,0,0).score).join(' ')} END,
+ CASE CAST((gift-1)/10 AS INTEGER) ${gifts.filter(g=>g.id%10===1).map(g=>'WHEN '+g.c+' THEN '+attributes(g,0,0,0).tier).join(' ')} END
+ FROM eg_collection WHERE NOT EXISTS(SELECT 1 FROM eg_upgrades WHERE id=1)`),
+ db.prepare(`INSERT OR IGNORE INTO eg_display SELECT p.user_id,a.serial FROM eg_pins p JOIN eg_assets a ON a.holder=p.user_id AND a.gift=p.gift WHERE NOT EXISTS(SELECT 1 FROM eg_upgrades WHERE id=1)`),
+ db.prepare('INSERT OR IGNORE INTO eg_upgrades VALUES(1)')]);
+}
+const funds=`(1000+COALESCE((SELECT SUM(amount) FROM eg_events WHERE sender=? AND kind='buy'),0)
+ -COALESCE((SELECT SUM(amount) FROM eg_events WHERE recipient=? AND kind IN ('mint','buy')),0))`;
+function renderAsset(row){
+ const g=gifts[row.gift-1];
+ const {gift,...data}=row;
+ return {...data,id:gift,...attributes(g,row.model,row.ground,row.motif)};
+}
+async function wornGift(env,user,policy){
+ const row=await env.DB.prepare('SELECT a.serial,a.gift,a.model,a.ground,a.motif FROM eg_display d JOIN eg_assets a ON a.serial=d.serial AND a.holder=d.user_id WHERE d.user_id=?').bind(user.id).first();
+ const result={};
+ if(ownsPanel(user,env)){
+ const pin=await env.DB.prepare('SELECT emblem FROM eg_pins WHERE user_id=?').bind(user.id).first();
+ if(pin?.emblem)result.badge=pin.emblem;
+ }
+ if(row&&allowsGift(gifts[row.gift-1],user,policy,env)) result.gift=renderAsset(row);
+ return result;
+}
+const fields='serial,gift,holder,model,ground,motif,price,rev,created,changed,score,tier';
+async function browse(db,uid,body){
+ const conditions=[body.action==='mine'?'holder=?':'price IS NOT NULL'],args=body.action==='mine'?[uid]:[];
+ const f=body.filters||{};
+ for(const key of ['serial','model','ground','motif','tier','gift']){
+ if(Number.isSafeInteger(f[key])){conditions.push(key+'=?');args.push(f[key]);}
+ }
+ if(Number.isSafeInteger(f.min)){conditions.push('price>=?');args.push(f.min);}
+ if(Number.isSafeInteger(f.max)){conditions.push('price<=?');args.push(f.max);}
+ if(f.state==='sale')conditions.push('price IS NOT NULL');
+ if(f.state==='held')conditions.push('price IS NULL');
+ if(f.q||Number.isInteger(f.c)){
+ const ids=gifts.filter(g=>(!Number.isInteger(f.c)||g.c===f.c)&&g.name.toLowerCase().includes(String(f.q||'').toLowerCase())).map(g=>g.id);
+ conditions.push('gift IN ('+(ids.join(',')||'0')+')');
+ }
+ const where=conditions.join(' AND ');
+ const sort=new Map([['low','price ASC'],['high','price DESC'],['rare','score ASC'],['number','serial ASC']]).get(body.sort)||'changed DESC';
+ const offset=Number.isSafeInteger(body.offset)&&body.offset>0?body.offset:0;
+ const {results}=await db.prepare('SELECT '+fields+' FROM eg_assets WHERE '+where+' ORDER BY '+sort+',serial DESC LIMIT 24 OFFSET ?').bind(...args,offset).all();
+ const {total}=await db.prepare('SELECT COUNT(*) total FROM eg_assets WHERE '+where).bind(...args).first();
+ return json({rows:results.map(renderAsset),total});
+}
+async function trade(env,user,policy,owner,body,action){
+ const db=env.DB,uid=user.id,serial=body.serial,rev=body.rev;
+ const conflict=()=>json({error:'stale_or_insufficient_funds'},409);
+ const denied=()=>json({error:'gift_locked'},403);
+ let target=serial;
+ if(action==='market'||action==='mine')return browse(db,uid,body);
+ if(action==='equip'||action==='mint'){
+ const g=Number.isInteger(body.id)?gifts[body.id-1]:null;
+ if(!allowsGift(g,user,policy,env))return denied();
+ const cost=owner?0:g.cost;
+ if(body.cost!==cost)return conflict();
+ const edition=owner&&[0,1].includes(body.model)?body.model:null;
+ const nonce=edition!==null?'edition:'+g.id+':'+edition:cost&&action==='mint'?body.nonce:'base:'+g.id;
+ if(cost&&action==='mint'&&(typeof nonce!=='string'||!/^([a-f0-9]{32})$/.test(nonce)))return json({error:'invalid_nonce'},400);
+ const a=attributes(g,edition??draw(g.weights[0]),draw(g.weights[1]),draw(g.weights[2]));
+ await db.prepare(`INSERT INTO eg_assets(gift,origin,holder,model,ground,motif,paid,nonce,score,tier)
+ SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${funds}>=? AND (SELECT COUNT(*) FROM eg_assets WHERE gift BETWEEN ? AND ?)<?
+ ON CONFLICT(origin,nonce) DO NOTHING`).bind(g.id,uid,uid,a.model,a.ground,a.motif,cost,nonce,a.score,a.tier,uid,uid,cost,g.c*10+1,g.c*10+10,supply).run();
+ const minted=await db.prepare('SELECT serial FROM eg_assets WHERE origin=? AND nonce=? AND holder=? AND gift=?').bind(uid,nonce,uid,g.id).first();
+ if(!minted)return conflict();
+ target=minted.serial;
+ if(action==='mint')return json({serial:target});
+ }
+ if(action==='badge'){
+ if(!owner||!['','developer','early','support','moderator','admin','member'].includes(body.badge))return denied();
+ await db.prepare('INSERT INTO eg_pins(user_id,emblem) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET emblem=excluded.emblem').bind(uid,body.badge).run();
+ }else if(action==='remove'){
+ await db.prepare('DELETE FROM eg_display WHERE user_id=?').bind(uid).run();
+ }else if(action!=='list'){
+ if(!Number.isSafeInteger(target))return json({error:'invalid_serial'},400);
+ const r=await db.prepare('SELECT '+fields+' FROM eg_assets WHERE serial=?').bind(target).first();
+ if(!r)return json({error:'not_found'},404);
+ const g=gifts[r.gift-1];
+ if(action==='detail'){
+ const history=await db.prepare('SELECT rev,sender,recipient,kind,amount,stamp FROM eg_events WHERE serial=? AND rev<? ORDER BY rev DESC LIMIT 30').bind(target,Number.isSafeInteger(body.before)?body.before:2147483647).all();
+ return json({item:renderAsset(r),history:history.results});
+ }
+ if(!allowsGift(g,user,policy,env))return denied();
+ if(action==='wear'||action==='equip'){
+ const pin=await db.prepare(`INSERT INTO eg_display(user_id,serial) SELECT holder,serial FROM eg_assets WHERE holder=? AND serial=?
+ ON CONFLICT(user_id) DO UPDATE SET serial=excluded.serial RETURNING serial`).bind(uid,target).first();
+ if(!pin)return denied();
+ }else{
+ if(!Number.isSafeInteger(rev)||rev!==r.rev)return conflict();
+ const price=body.price;
+ let update;
+ const stamp='rev=rev+1,changed=unixepoch()';
+ if(action==='buy'){
+ if(uid===r.holder||!Number.isSafeInteger(price)||price!==r.price)return conflict();
+ update=db.prepare(`UPDATE eg_assets SET holder=?,price=NULL,${stamp} WHERE serial=? AND rev=? AND holder<>? AND price=? AND ${funds}>=price RETURNING serial`).bind(uid,serial,rev,uid,price,uid,uid);
+ }else{
+ if(r.holder!==uid)return denied();
+ if(action==='transfer'){
+ if(r.price!==null||!Number.isSafeInteger(body.to)||body.to===uid)return conflict();
+ const dest=await db.prepare('SELECT * FROM users WHERE id=?').bind(body.to).first();
+ if(!dest||dest.linked_to||!allowsGift(g,dest,await policyForUser(env,dest),env))return denied();
+ update=db.prepare(`UPDATE eg_assets SET holder=?,${stamp} WHERE serial=? AND rev=? AND holder=? AND price IS NULL RETURNING serial`).bind(dest.id,serial,rev,uid);
+ }else if(['sell','reprice','cancel'].includes(action)){
+ if((action==='sell')!==(r.price===null)||action!=='cancel'&&(!Number.isSafeInteger(price)||price<1||price>1000000||price===r.price))return conflict();
+ update=db.prepare(`UPDATE eg_assets SET price=?,${stamp} WHERE serial=? AND rev=? AND holder=? RETURNING serial`).bind(action==='cancel'?null:price,serial,rev,uid);
+ }else return json({error:'invalid_action'},400);
+ }
+ return await update.first()?json({serial}):conflict();
+ }
+ }
+ const {balance}=await db.prepare('SELECT '+funds+' balance').bind(uid,uid).first();
+ const {results}=await db.prepare('SELECT CAST((gift-1)/10 AS INTEGER) c,count(*) n FROM eg_assets GROUP BY 1').all();
+ const owned=await db.prepare('SELECT gift,MIN(serial) serial FROM eg_assets WHERE holder=? GROUP BY gift').bind(uid).all();
+ const claims=await db.prepare("SELECT nonce FROM eg_assets WHERE origin=? AND paid=0").bind(uid).all();
+ return json({owner,uid,balance,claims:claims.results.map(x=>x.nonce),collections,grounds,motifs,models,tiers,supply,
+ counts:collections.map((_,c)=>results.find(r=>r.c===c)?.n||0),
+ items:gifts.map(g=>({...g,cost:owner?0:g.cost,serial:owned.results.find(r=>r.gift===g.id)?.serial||0,allowed:allowsGift(g,user,policy,env)})),
+ badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
+}
+
+async function giftAction(request,env){
+  const token=bearer(request);
+  if(!/^[a-f0-9]{64}$/i.test(token||'')) return json({error:'unauthorized'},401);
+  await ensureRuntimeSchema(env);
+  const user=await env.DB.prepare('SELECT u.* FROM installations i JOIN users u ON i.user_id=u.id WHERE i.token_hash=?').bind(await sha256(token)).first();
+  if(!user) return json({error:'unauthorized'},401);
+  const policy=await policyForUser(env,user);
+  if(policy.blocked||effectiveStatus(user)!=='active') return json({error:'access_denied'},403);
+  const owner=ownsPanel(user,env),body=await readJson(request);
+  const action=body.action||'list';
+  if(action==='current')return json({badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
+  return trade(env,user,policy,owner,body,action);
 }

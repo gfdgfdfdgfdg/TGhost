@@ -1,0 +1,34 @@
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import {setup,enroll,call} from './support.mjs';
+const env=setup(),a=await enroll(env),b=await enroll(env);
+const file=n=>readFileSync(new URL('../../migration/telegram-ios/Vault/'+n,import.meta.url),'utf8');
+const dom=new JSDOM(file('index.html'),{runScripts:'outside-only',pretendToBeVisual:true});
+const w=dom.window;
+w.HTMLCanvasElement.prototype.getContext=()=>({createImageData:()=>({data:[]}),putImageData:()=>{}});
+w.HTMLCanvasElement.prototype.toDataURL=()=> 'data:,';
+w.TextDecoder=TextDecoder;
+let user=a;
+w.webkit={messageHandlers:{vault:{postMessage:async({seq,body})=>{
+const r=await call(env,'/api/v2/gifts',{token:user.key,method:'POST',body});
+assert.equal(r.status,200,JSON.stringify(r.json));
+w.reply(seq,Buffer.from(JSON.stringify(r.json)).toString('base64'));
+}}}};
+const $=s=>w.document.querySelector(s);
+const click=async a=>{const el=$('[data-a="'+a+'"]');assert.ok(el,a+' '+$('#notice').textContent);el.click();await new Promise(r=>setTimeout(r,100));};
+w.eval(file('store.js')+'\nwindow.boot=start;window.reply=reply;');
+await w.boot();
+await click('tab:sets');await click('set:0');await click('show:2');
+await click('mint');await click('accept');assert.match($('#balance').textContent,/925/);
+await click('wear');await click('sell');$('#amount').value=225;await click('accept');
+await click('reprice');$('#amount').value=215;await click('accept');
+await click('cancel');await click('accept');await click('sell');$('#amount').value=200;await click('accept');
+await click('back');user=b;await w.boot();await click('tab:market');await click('detail:1');await click('buy');await click('accept');
+assert.match($('#balance').textContent,/800/);
+await click('transfer');$('#amount').value=a.user.id;await click('accept');await click('accept');
+assert.match($('article').textContent,/Передача/);
+assert.equal(env.DB.sql.prepare('select holder from eg_assets where serial=1').get().holder,a.user.id);
+console.log('Full DOM -> worker -> SQLite round trip OK');
+dom.window.close();
+

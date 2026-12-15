@@ -1,47 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+import { D1,setup,call,owner,enroll } from './support.mjs';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, randomBytes, randomUUID, pbkdf2Sync } from 'node:crypto';
 import worker from '../src/worker.js';
 
-class D1 {
-  constructor() { this.sql = new DatabaseSync(':memory:'); }
-  prepare(query) {
-    const db=this.sql;
-    return { bind(...args) { this.args=args; return this; }, args:[],
-      async first() { return db.prepare(query).get(...this.args) || null; },
-      async all() { return {results:db.prepare(query).all(...this.args)}; },
-      async run() { return db.prepare(query).run(...this.args); }
-    };
-  }
-  async batch(items) {
-    this.sql.exec('BEGIN');
-    try { const results=[]; for(const item of items) results.push(await item.run()); this.sql.exec('COMMIT'); return results; }
-    catch(error) { this.sql.exec('ROLLBACK'); throw error; }
-  }
-}
-function setup() {
-  const DB=new D1(); DB.sql.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
-  const salt=randomBytes(16),password='fixture-password-only';
-  const hash=['pbkdf2','sha256','1000',salt.toString('base64url'),pbkdf2Sync(password,salt,1000,32,'sha256').toString('base64url')].join('$');
-  return {DB,ADMIN_PHONE:'+15550000001',ADMIN_PASSWORD_HASH:hash,SESSION_TTL_SECONDS:'43200',password};
-}
-async function call(env,path,{method='GET',body,token,cf,headers={}}={}) {
-  const request=new Request('https://control.test'+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
-  if(cf) Object.defineProperty(request,'cf',{value:cf});
-  const response=await worker.fetch(request,env);return {status:response.status,json:await response.json()};
-}
-async function owner(env) {
-  const r=await call(env,'/api/admin/login',{method:'POST',body:{phone:env.ADMIN_PHONE,password:env.password}});
-  assert.equal(r.status,200);return r.json.token;
-}
-async function enroll(env,overrides={}) {
-  const key=randomBytes(32).toString('hex'),id=randomUUID();
-  const body={installation_id:id,installation_token:key,phone:'+15550000002',telegram_id:'123456',display_name:'Alice',...overrides};
-  const r=await call(env,'/api/v2/installations',{method:'POST',body,headers:{'CF-Connecting-IP':'2001:db8::123'},cf:{country:'RU',city:'Moscow',region:'Moscow',asn:64500,asOrganization:'Test network'}});
-  assert.equal(r.status,200,JSON.stringify(r.json));return {key,id,body,user:r.json.policy.user};
-}
 test('installation identity cannot overwrite owner; forwarded IP/body IP never win',async()=>{
   const env=setup(),admin=await owner(env),device=await enroll(env,{phone:env.ADMIN_PHONE,ip:'127.0.0.1'});
   assert.equal(device.user.identity_verified,false);assert.equal(device.user.role,'user');
@@ -431,8 +394,8 @@ test('owner menu follows authenticated installation link, never a reported numbe
 });
 
 test('iOS credential storage and owner fallback source invariants',()=>{
-  const swift=readFileSync(new URL('../../migration/telegram-ios/EyeGramAdminController.swift',import.meta.url),'utf8');
-  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,4);
+  const swift=['EyeGramAdminController.swift','EyeGramGifts.swift'].map(name=>readFileSync(new URL('../../migration/telegram-ios/'+name,import.meta.url),'utf8')).join('\n');
+  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,5);
   assert.doesNotMatch(swift,/defaults\.set\(token,|UserDefaults\.standard\.set\(token,/);
   assert.match(swift,/kSecAttrAccessibleWhenUnlockedThisDeviceOnly/);
   assert.match(swift,/SecItemAdd[^]*?\(status, value\) = lookup\(\)[^]*?guard value == candidate[^]*?removeObject\(forKey: oldKey\)/);
@@ -565,3 +528,147 @@ test('119 confirms stored profile and changes between two clients',async()=>{
  const conflict=await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_key:markKey('777'),profile_style:'plain'}});
  assert.equal(conflict.json.profile.synced,false);
 });
+const giftsAPI=(env,token,body={})=>call(env,'/api/v2/gifts',{token,method:'POST',body});
+test('120 gifts: account rights, public profile, no double spending and hiding',async()=>{
+ const env=setup(),key=markKey('234'),a=await enroll(env,{badge_key:key}),b=await enroll(env);
+ const request=body=>giftsAPI(env,a.key,body);
+ const inventory=(await request({})).json;
+ assert.equal(inventory.items.length,50);
+ assert.equal(new Set(inventory.items.map(g=>g.name)).size,50);
+ assert.equal((await giftsAPI(env,null)).status,401);
+ const equip=(id,cost)=>request({action:'equip',id,cost,owner:true});
+ for(const id of [0,5,41,46,51])assert.equal((await equip(id,0)).status,403);
+ assert.equal((await equip(2,0)).status,409);
+ const first=(await equip(2,75)).json;
+ assert.equal(first.balance,925);
+ assert.equal(first.gift.id,2);
+ assert.equal((await equip(2,75)).json.balance,925);
+ assert.equal((await lookup(env,b.key,key)).json.gift.serial,first.gift.serial);
+ assert.equal((await request({action:'badge',badge:'admin'})).status,403);
+ assert.equal((await equip(39,965)).status,409);
+ assert.equal((await request({action:'remove'})).json.gift,undefined);
+ assert.equal((await lookup(env,b.key,key)).json.gift,undefined);
+ await equip(1,0);
+ await call(env,'/api/v2/heartbeat',{method:'POST',token:a.key,body:{badge_hidden:true}});
+ assert.deepEqual((await lookup(env,b.key,key)).json,{badge:null});
+});
+test('120 owner has free access to every collectible and badge, decorative roles never grant access',async()=>{
+ const env=setup(),token=await owner(env),a=await enroll(env,{phone:env.ADMIN_PHONE}),b=await enroll(env);
+ const link=await call(env,'/api/admin/link-installation',{method:'POST',token,body:{installation_token:a.key}});
+ assert.equal(link.status,200);
+ const all=(await giftsAPI(env,a.key)).json;
+ assert.equal(all.owner,true);
+ for(const item of all.items){
+   assert.ok(item.allowed);
+   const r=await giftsAPI(env,a.key,{action:'equip',id:item.id,cost:0});
+   assert.equal(r.json.gift.id,item.id);
+   assert.equal(r.json.balance,1000);
+ }
+ for(const badge of ['admin','moderator','developer','early','support','member'])
+   assert.equal((await giftsAPI(env,a.key,{action:'badge',badge})).json.badge,badge);
+ await call(env,'/api/admin/users/'+b.user.id+'/features',{token,method:'PATCH',body:{features:{'badge.admin':true}}});
+ assert.equal((await giftsAPI(env,b.key,{action:'equip',id:50,cost:0})).status,403);
+});
+
+test('120 client names correspond to all 50 collectible IDs',()=>{
+  const text=readFileSync(new URL('../../migration/telegram-ios/EyeGramGifts.swift',import.meta.url),'utf8');
+  const names=JSON.parse(text.split('static let names = ')[1].split(']')[0]+']');
+  assert.equal(names.length,50);assert.equal(new Set(names).size,50);
+});
+test('120 role revocation removes equipped gated gifts for viewers',async()=>{
+ const env=setup(),admin=await owner(env),key=markKey('654'),a=await enroll(env,{badge_key:key}),b=await enroll(env);
+ const dev=value=>call(env,'/api/admin/users/'+a.user.id+'/features',{method:'PATCH',token:admin,body:{features:{'badge.developer':value}}});
+ await dev(true);
+ assert.equal((await giftsAPI(env,a.key,{action:'equip',id:41,cost:0})).status,200);
+ assert.equal((await giftsAPI(env,a.key,{action:'current'})).json.gift.id,41);
+ await dev(false);
+ assert.equal((await lookup(env,b.key,key)).json.gift,undefined);
+ assert.equal((await giftsAPI(env,a.key,{action:'current'})).json.gift,undefined);
+});
+test('market: concurrent buyers, payment, custody, replay, history and filters',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env),c=await enroll(env);
+ const req=(u,action,rest={})=>giftsAPI(env,u.key,{action,...rest});
+ const mint={id:2,cost:75,nonce:'a'.repeat(32),model:100,ground:20};
+ const {serial}=(await req(a,'mint',mint)).json;
+ assert.ok(serial);
+ assert.equal((await req(a,'mint',mint)).json.serial,serial);
+ const item=async()=> (await req(a,'detail',{serial})).json.item;
+ const first=await item();
+ assert.ok(first.model<2&&first.ground<16);
+ assert.equal((await req(a,'wear',{serial})).status,200);
+ const listing={serial,rev:0,price:200};
+ assert.equal((await req(c,'sell',listing)).status,403);
+ assert.equal((await req(a,'sell',{...listing,price:-1})).status,409);
+ assert.equal((await req(a,'sell',listing)).status,200);
+ assert.equal((await req(a,'reprice',{serial,rev:1,price:350})).status,200);
+ assert.equal((await req(b,'buy',{serial,rev:1,price:200})).status,409);
+ assert.equal((await req(b,'buy',{serial,rev:2,price:3})).status,409);
+ assert.equal((await req(a,'transfer',{serial,rev:2,to:c.user.id})).status,409);
+ const filters={q:'lighter',c:0,serial,model:first.model,ground:first.ground,motif:first.motif,tier:first.tier,min:350,max:350};
+ assert.equal((await req(b,'market',{filters})).json.total,1);
+ assert.equal((await req(b,'market',{filters:{...filters,c:4}})).json.total,0);
+ const sale={serial,rev:2,price:350};
+ const results=await Promise.all([b,c].map(u=>req(u,'buy',sale)));
+ assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+ const [winner,other]=results[0].status===200?[b,c]:[c,b];
+ assert.equal((await req(other,'buy',sale)).status,409);
+ assert.equal((await req(a,'list')).json.balance,1275);
+ assert.equal((await req(a,'current')).json.gift,undefined);
+ assert.equal((await req(winner,'list')).json.balance,650);
+ assert.equal((await req(other,'list')).json.balance,1000);
+ assert.equal((await req(winner,'transfer',{serial,rev:3,to:other.user.id})).status,200);
+ assert.equal((await req(other,'mine')).json.rows[0].serial,serial);
+ assert.equal((await req(other,'sell',{serial,rev:4,price:9999})).status,200);
+ assert.equal((await req(a,'buy',{serial,rev:5,price:9999})).status,409);
+ assert.equal((await req(other,'cancel',{serial,rev:5})).status,200);
+ assert.equal((await req(a,'market')).json.total,0);
+ const last=await item();
+ assert.equal(last.holder,other.user.id);
+ for(const k of ['model','motif','ground','score','tier','created'])assert.equal(first[k],last[k]);
+ assert.deepEqual((await req(a,'detail',{serial})).json.history.map(x=>x.kind),['cancel','sell','send','buy','reprice','sell','mint']);
+});
+test('migration preserves paid amounts, serials and pinned gifts exactly once',async()=>{
+ const env=setup();
+ env.DB.sql.exec("INSERT INTO users(id) VALUES(88);CREATE TABLE eg_collection(serial INTEGER PRIMARY KEY,user_id INTEGER,gift INTEGER,paid INTEGER); CREATE TABLE eg_pins(user_id INTEGER PRIMARY KEY,gift INTEGER,emblem TEXT); INSERT INTO eg_collection VALUES(733,88,2,75); INSERT INTO eg_pins VALUES(88,2,NULL)");
+ await enroll(env);
+ assert.equal(env.DB.sql.prepare("SELECT amount FROM eg_events WHERE serial=733").get().amount,75);
+ assert.equal(env.DB.sql.prepare("SELECT serial FROM eg_display WHERE user_id=88").get().serial,733);
+ const db=new D1();db.sql=env.DB.sql;env.DB=db;
+ await enroll(env);
+ assert.equal(db.sql.prepare("SELECT COUNT(*) n FROM eg_events").get().n,1);
+});
+test('distribution, server prices and asset coverage',async()=>{
+ const env=setup(),a=await enroll(env);
+ const {items}= (await giftsAPI(env,a.key)).json;
+ for(const g of items){
+ for(const w of g.weights)assert.equal(w.reduce((a,b)=>a+b),100);
+ for(const m of [0,1]){
+ const png=readFileSync(new URL('../../migration/telegram-ios/Vault/'+(g.id-1+m*50)+'.png',import.meta.url));
+ assert.equal(png.readUInt32BE(0),0x89504e47);
+ assert.ok(png.readUInt32BE(16)>170&&png.readUInt32BE(20)>170);
+ }
+ }
+ const r=await giftsAPI(env,a.key,{action:'mint',id:1,cost:0});
+ assert.equal((await giftsAPI(env,a.key,{action:'mint',id:1,cost:0,nonce:'c'.repeat(32)})).json.serial,r.json.serial);
+ assert.equal((await giftsAPI(env,a.key,{action:'mint',id:2,cost:0})).status,409);
+});
+
+
+test('supply cap, last edition, locked attributes and rollback on ledger failure',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env);
+ const db=env.DB.sql;
+ db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<49999)
+ INSERT INTO eg_assets(gift,origin,holder,model,ground,motif,paid,nonce,score,tier)
+ SELECT 1,${a.user.id},${a.user.id},0,0,0,0,'legacy:'||i,40000,0 FROM n`);
+ const responses=await Promise.all([a,b].map(u=>giftsAPI(env,u.key,{action:'mint',id:1,cost:0})));
+ assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM eg_assets').get().n,50000);
+ assert.throws(()=>db.exec("UPDATE eg_assets SET model=1 WHERE serial=1"),/immutable/);
+ const sale=await giftsAPI(env,a.key,{action:'sell',serial:1,rev:0,price:200});
+ assert.equal(sale.status,200);
+ db.exec("CREATE TRIGGER broken BEFORE INSERT ON eg_events WHEN new.kind='buy' BEGIN SELECT RAISE(ABORT,'broken ledger'); END");
+ assert.throws(()=>db.prepare('UPDATE eg_assets SET holder=?,rev=2,price=NULL WHERE serial=1').run(b.user.id),/broken ledger/);
+ const item=db.prepare('SELECT * FROM eg_assets WHERE serial=1').get();
+ assert.equal(item.holder,a.user.id);assert.equal(item.price,200);assert.equal(item.rev,1);
+});
+
