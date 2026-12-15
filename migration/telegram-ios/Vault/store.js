@@ -152,7 +152,7 @@ function show(g,r=null,log=[]){
  row('Коллекция',wallet.collections[g.c])+row('Тираж',fmt(wallet.counts[g.c])+' из '+fmt(wallet.supply))+row(r?'Цена':'Выпуск',r?(price?ep(price):'—'):label(g,m))+'</table><p>'+
  (r?'Проценты показывают шансы при обычном выпуске.':wallet.owner?'Владелец может выбрать модель. Узор и фон случайны.':'Предпросмотр. Модель, фон и узор выпадут случайно.')+
  (!g.allowed?' Требуется доступ «'+gates[g.gate]+'».':'')+'</p><div class="actions">'+actions+'</div>'+
- (r?'<details><summary>История операций</summary><div id="log">'+renderHistory(log)+'</div></details>':'')+'</section>';
+ (r?prices(log)+'<details><summary>История операций</summary><div id="log">'+renderHistory(log)+'</div></details>':'')+'</section>';
  moreBefore=log[log.length-1]?.rev;
  $('article').scrollTop=0;
 }
@@ -232,6 +232,7 @@ async function hub(action='hub',data={},focus=0){
  (d.claimed?'Награда получена':btn('daily','Забрать 20 EP и уровень','primary'))+
  '<p>По уровню за день с наградой и за каждый из первых 20 подарков в наличии.</p>'+
  '<canvas id="wave" width="320" height="42"></canvas><div class="line">'+btn('listen:0','Стоп')+'<input aria-label="Частота фильтра" type="range" min="120" max="4800" id="tone" value="1200"></div>'+
+ btn('offers','Предложения обмена')+
  group('Профиль и музыка','<input id="title" maxlength="24" placeholder="Титул" value="'+esc(m.title)+'">'+choices('theme',wallet.grounds,m.theme)+choices('track',tracks,m.track)+btn('previewSong','Слушать')+'<p><label><input id="public" type="checkbox" '+(m.public?'checked':'')+'> Показать титул, клан и музыку в профиле и галерее</label></p>'+btn('look','Сохранить','primary'))+
  group('Кланы · сезон '+d.season,(m.tag?'<h3>['+m.tag+']</h3>'+d.team.map(x=>'<p>№'+x.uid+' · '+(x.uid===m.chief?'Лидер':x.officer?'Офицер':'Участник')+(m.id===m.chief&&x.uid!==m.id?btn('officer:'+x.uid,'Сменить ранг'):'')+'</p>').join('')+(m.id!==m.chief?btn('leaveClan','Выйти'):''):'<input id="tag" placeholder="Тег A–Z, 0–9" maxlength="6">'+choices('emblem',wallet.items.map(g=>g.name),0)+btn('createClan','Создать'))+d.clans.map(c=>'<div class="line"><img width="42" src="'+c.emblem+'.png">'+c.tag+' · '+c.members+' чел. · '+c.points+' очк.'+(!m.tag?btn('joinClan:'+c.tag,'Вступить'):'')+'</div>').join(''))+
  group('Галерея и мастерская',d.gallery.map(tile).join('')||'Пока нет публикаций')+
@@ -240,9 +241,23 @@ async function hub(action='hub',data={},focus=0){
  $('#tone').oninput=e=>{if(cutoff)cutoff.frequency.value=Number(e.target.value)};
  if(action!=='hub'){await load();notify('Сохранено');}
 }
+async function offers(){
+ const {results}=await api({action:'offers'});
+ $('article').innerHTML='<section class="info"><div class="line"><strong>Обмен · 24 часа</strong>'+btn('back','×')+'</div><p>Укажи серийные номера двух подарков вне продажи. После согласия получателя предметы поменяются владельцами.</p><input type="number" placeholder="Отдаю №" id="give"><input type="number" placeholder="Получаю №" id="want">'+btn('offerSwap','Предложить обмен')+results.map(o=>'<p>От '+o.sender+' для '+o.recipient+' · '+btn('detail:'+o.give,serial(o.give))+' ⇄ '+btn('detail:'+o.want,serial(o.want))+'</p>'+(o.recipient===wallet.uid?btn('agree:'+o.id,'Принять обмен'):'')+btn('decline:'+o.id,'Отменить')).join('')+'</section>';
+}
+function prices(log){
+ const sales=log.filter(x=>x.kind==='buy').reverse();
+ if(!sales.length)return '';
+ const high=Math.max(...sales.map(x=>x.amount));
+ return '<h4>Продажи · EP</h4>'+sales.map(x=>'<div class="line"><small>'+new Date(x.stamp*1000).toLocaleDateString('ru-RU')+'</small><meter min="0" max="'+high+'" value="'+x.amount+'"></meter>'+ep(x.amount)+'</div>').join('');
+}
 async function act(a,title){
  const [key,arg]=a.split(':'),n=Number(arg);
  switch(key){
+ case 'offers':return offers();
+ case 'offerSwap':await api({action:key,give:Number($('#give').value),want:Number($('#want').value)});return offers();
+ case 'agree':$('button[data-a="agree:'+n+'"]').outerHTML=btn('acceptSwap:'+n,'Подтвердить передачу');return;
+ case 'acceptSwap':case 'decline':await api({action:key,offer:n});await load();await refresh();return offers();
  case 'listen':return playTrack(n);
  case 'previewSong':return playTrack(Number($('#track').value));
  case 'hub':case 'daily':case 'leaveClan':return hub(key);

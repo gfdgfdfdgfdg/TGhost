@@ -800,7 +800,45 @@ async function upgradeGifts(db){
  db.prepare(`INSERT OR IGNORE INTO eg_display SELECT p.user_id,a.serial FROM eg_pins p JOIN eg_assets a ON a.holder=p.user_id AND a.gift=p.gift WHERE NOT EXISTS(SELECT 1 FROM eg_upgrades WHERE id=1)`),
  db.prepare('INSERT OR IGNORE INTO eg_upgrades VALUES(1)')]);
 }
+async function swap(env,user,policy,b) {
+ const db=env.DB,uid=user.id;
+ const fail=()=>json({error:'stale_or_insufficient_funds'},409);
+ if(b.action==='offers'){
+ const {results}=await db.prepare(`SELECT s.* FROM eg_swap s JOIN eg_assets a ON a.serial=s.give AND a.rev=s.ar JOIN eg_assets z ON z.serial=s.want AND z.rev=s.br
+ WHERE s.state=0 AND s.expires>unixepoch() AND (s.sender=? OR s.recipient=?) ORDER BY s.id DESC LIMIT 50`).bind(uid,uid).all();
+ return json({results});
+ }
+ if(b.action==='decline'){
+ if(!Number.isSafeInteger(b.offer))return fail();
+ const ok=await db.prepare('UPDATE eg_swap SET state=2 WHERE id=? AND state=0 AND (sender=? OR recipient=?) RETURNING id').bind(b.offer,uid,uid).first();
+ return ok?json({ok:true}):fail();
+ }
+ let offer;
+ if(b.action==='acceptSwap'){
+ if(!Number.isSafeInteger(b.offer))return fail();
+ offer=await db.prepare('SELECT * FROM eg_swap WHERE id=? AND recipient=? AND state=0 AND expires>unixepoch()').bind(b.offer,uid).first();
+ if(!offer)return fail();
+ }else if(!Number.isSafeInteger(b.give)||!Number.isSafeInteger(b.want))return fail();
+ const asset=s=>db.prepare('SELECT * FROM eg_assets WHERE serial=? AND price IS NULL').bind(s).first();
+ const a=await asset(offer?.give??b.give),z=await asset(offer?.want??b.want);
+ if(!a||!z||a.holder===z.holder||a.holder!==(offer?.sender??uid)||offer&&(z.holder!==uid||a.rev!==offer.ar||z.rev!==offer.br))return fail();
+ const other=await db.prepare('SELECT * FROM users WHERE id=? AND linked_to IS NULL').bind(offer?a.holder:z.holder).first();
+ if(!other)return fail();
+ const rights=await policyForUser(env,other);
+ for(const x of [a,z])if(!allowsGift(gifts[x.gift-1],user,policy,env)||!allowsGift(gifts[x.gift-1],other,rights,env))return fail();
+ if(!offer){
+ const created=await db.prepare(`INSERT INTO eg_swap(sender,recipient,give,want,ar,br)
+ SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM eg_swap WHERE sender=? AND state=0 AND expires>unixepoch())<10 RETURNING id`).bind(uid,z.holder,a.serial,z.serial,a.rev,z.rev,uid).first();
+ return created?json(created):fail();
+ }
+ const ok=await db.prepare(`UPDATE eg_swap SET state=1 WHERE id=? AND state=0 AND recipient=? AND expires>unixepoch()
+ AND EXISTS(SELECT 1 FROM eg_assets WHERE serial=give AND holder=sender AND rev=ar AND price IS NULL)
+ AND EXISTS(SELECT 1 FROM eg_assets WHERE serial=want AND holder=recipient AND rev=br AND price IS NULL) RETURNING id`).bind(offer.id,uid).first();
+ return ok?json({ok:true}):fail();
+}
 const socialDDL=[
+ "CREATE TABLE IF NOT EXISTS eg_swap(id INTEGER PRIMARY KEY,sender INTEGER,recipient INTEGER,give INTEGER,want INTEGER,ar INTEGER,br INTEGER,state INTEGER DEFAULT 0,expires INTEGER DEFAULT(unixepoch()+86400))",
+ "CREATE TRIGGER IF NOT EXISTS eg_accept AFTER UPDATE OF state ON eg_swap WHEN new.state=1 AND old.state=0 BEGIN UPDATE eg_assets SET holder=CASE serial WHEN new.give THEN new.recipient ELSE new.sender END,rev=rev+1,changed=unixepoch() WHERE serial IN(new.give,new.want); END",
  "CREATE TABLE IF NOT EXISTS eg_daily(uid INTEGER REFERENCES users(id),day INTEGER,PRIMARY KEY(uid,day))",
  "CREATE TABLE IF NOT EXISTS eg_clan(tag TEXT PRIMARY KEY,chief INTEGER UNIQUE REFERENCES users(id),emblem INTEGER)",
  "CREATE TABLE IF NOT EXISTS eg_member(uid INTEGER PRIMARY KEY REFERENCES users(id),tag TEXT REFERENCES eg_clan(tag),officer INTEGER DEFAULT 0)",
@@ -993,6 +1031,7 @@ async function giftAction(request,env){
   const owner=ownsPanel(user,env),body=await readJson(request);
   const action=body.action||'list';
   if(action==='current')return json({badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
+  if(['offerSwap','acceptSwap','decline','offers'].includes(action))return swap(env,user,policy,body);
   if(body.section==='identity')return society(env.DB,user,body);
   return trade(env,user,policy,owner,body,action);
 }

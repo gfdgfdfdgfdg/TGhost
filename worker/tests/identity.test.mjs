@@ -20,3 +20,17 @@ test('identity privacy, clan permissions, voting, daily credit and status',async
  await request(b,'vote',{choice:1});
  assert.deepEqual((await request(b,'vote',{choice:2})).json.votes,[{choice:2,n:1}]);
 });
+test('only recipient can accept and both items move exactly once',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env),c=await enroll(env);
+ const req=(u,action,rest={})=>call(env,'/api/v2/gifts',{token:u.key,method:'POST',body:{action,...rest}});
+ const give=(await req(a,'mint',{id:1,cost:0})).json.serial;
+ const want=(await req(b,'mint',{id:2,cost:75,nonce:'b'.repeat(32)})).json.serial;
+ const offer=(await req(a,'offerSwap',{give,want})).json.id;
+ assert.ok(offer);
+ assert.equal((await req(c,'acceptSwap',{offer})).status,409);
+ assert.equal((await req(b,'offers')).json.results.length,1);
+ assert.equal((await req(b,'acceptSwap',{offer})).status,200);
+ assert.equal((await req(b,'acceptSwap',{offer})).status,409);
+ assert.equal((await req(a,'mine')).json.rows[0].serial,want);
+ assert.equal((await req(b,'mine')).json.rows[0].serial,give);
+});
