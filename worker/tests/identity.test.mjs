@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setup,enroll,call} from './support.mjs';
+test('identity privacy, clan permissions, voting, daily credit and status',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env);
+ const request=(u,action,rest={})=>call(env,'/api/v2/gifts',{token:u.key,method:'POST',body:{section:'identity',action,...rest}});
+ const balance=async()=> (await call(env,'/api/v2/gifts',{token:a.key,method:'POST',body:{action:'list'}})).json.balance;
+ await Promise.all([request(a,'daily'),request(a,'daily')]);
+ assert.equal(await balance(),1020);
+ assert.equal((await request(a,'createClan',{tag:'VOID',emblem:8})).json.me.chief,a.user.id);
+ assert.equal((await request(b,'joinClan',{tag:'VOID'})).json.team.length,2);
+ assert.equal((await request(b,'officer',{target:a.user.id})).status,400);
+ assert.equal((await request(a,'officer',{target:b.user.id})).status,200);
+ const look={title:'Nova',theme:2,track:1,public:true};
+ assert.equal((await request(a,'look',look)).status,200);
+ assert.equal((await request(b,'star',{target:a.user.id})).json.gallery[0].stars,1);
+ await request(a,'look',{...look,public:false});
+ assert.equal((await request(b,'hub')).json.gallery.length,0);
+ assert.equal((await request(a,'look',{...look,title:'<script>'})).status,400);
+ await request(b,'vote',{choice:1});
+ assert.deepEqual((await request(b,'vote',{choice:2})).json.votes,[{choice:2,n:1}]);
+});

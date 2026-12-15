@@ -109,6 +109,8 @@ extension EyeGramAccess {
 // Two satellite positions leave the native avatar and its gestures untouched.
 public final class EyeGramOrbit: UIControl {
     private let live = UIImageView(frame:.zero)
+    private let signature = UILabel()
+    private var artist = 0
     private let nameTag = UILabel()
     private let stars = CAEmitterLayer()
     private var item: Collectible?
@@ -155,6 +157,9 @@ public final class EyeGramOrbit: UIControl {
     }
     required init?(coder:NSCoder) { fatalError() }
     public func clear() {
+        signature.removeFromSuperview()
+        signature.layer.removeAllAnimations()
+        artist = 0
         item = nil
         live.image = nil
         stars.emitterCells = nil
@@ -172,13 +177,37 @@ public final class EyeGramOrbit: UIControl {
         clear()
         self.account = account
         self.mine = mine
+        if let look = gift?["look"] as? [String:Any], let uid = look["uid"] as? Int {
+            artist = uid
+            let tag = (look["tag"] as? String).map { "["+$0+"] " } ?? ""
+            let song = (look["track"] as? Int ?? 0)>0 ? " ♫" : ""
+            signature.text = tag + (look["title"] as? String ?? "") + song
+            signature.textColor = .white
+            signature.font = .boldSystemFont(ofSize:11)
+            signature.textAlignment = .center
+            signature.adjustsFontSizeToFitWidth = true
+            signature.minimumScaleFactor = 0.65
+            signature.backgroundColor = UIColor(hue:CGFloat(look["theme"] as? Int ?? 0)/16,saturation:0.65,brightness:0.48,alpha:0.9)
+            signature.layer.cornerRadius = 9
+            signature.clipsToBounds = true
+            addSubview(signature)
+            if !UIAccessibility.isReduceMotionEnabled {
+                let glow = CABasicAnimation(keyPath:"opacity")
+                glow.fromValue = 0.7
+                glow.toValue = 1.0
+                glow.duration = 1.8
+                glow.autoreverses = true
+                glow.repeatCount = .infinity
+                signature.layer.add(glow,forKey:"pulse")
+            }
+        }
         item = decodeGift(Collectible.self,gift)
         guard let g = item, (1...50).contains(g.id) else {
             item = nil
             live.isHidden = true
-            nameTag.text = "✦ Подарки"
+            nameTag.text = mine ? "✦ Подарки" : "Профиль"
             accessibilityLabel = "Оформить профиль EyeGram"
-            isHidden = !mine
+            isHidden = !mine && artist == 0
             return
         }
         let motion = !UIAccessibility.isReduceMotionEnabled
@@ -224,7 +253,7 @@ public final class EyeGramOrbit: UIControl {
             host.addSubview(self)
         }
         let gap = min(center.x,host.bounds.width-center.x)-radius
-        isHidden = !visible || gap < 46 || (item == nil && !mine)
+        isHidden = !visible || gap < 46 || (item == nil && !mine && artist == 0)
         for (i,dot) in accents.enumerated() {
             let sign: CGFloat = i < 3 ? -1 : 1
             let offset = CGFloat(i%3)
@@ -236,15 +265,16 @@ public final class EyeGramOrbit: UIControl {
         stars.birthRate = isHidden ? 0 : 1
         let w = min(78,max(46,gap-6))
         frame = CGRect(x:center.x+radius+3,y:center.y-23,width:w,height:70)
+        signature.frame = CGRect(x:0,y:-9,width:w,height:19)
         live.frame = CGRect(x:(w-56)/2,y:0,width:56,height:56)
         stars.emitterPosition = CGPoint(x:w/2,y:25)
         nameTag.frame = CGRect(x:0,y:item == nil ? 14 : 50,width:w,height:19)
         satellite.frame = CGRect(x:center.x-radius-58,y:center.y-21,width:46,height:46)
     }
     @objc private func openCollection() {
-        guard EyeGramAccess.shared.isCurrent(account), mine || item != nil else { return }
+        guard EyeGramAccess.shared.isCurrent(account), mine || item != nil || artist>0 else { return }
         var presenter = window?.rootViewController
         while let modal = presenter?.presentedViewController { presenter = modal }
-        presenter?.present(EyeGramVault(account:account,serial:item?.serial ?? 0),animated:true)
+        presenter?.present(EyeGramVault(account:account,serial:mine ? (item?.serial ?? 0) : (artist>0 ? -artist : (item?.serial ?? 0))),animated:true)
     }
 }

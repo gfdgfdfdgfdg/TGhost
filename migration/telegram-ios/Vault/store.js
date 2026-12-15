@@ -51,7 +51,7 @@ function controls(){
  $('#options').innerHTML=tab==='sets'?'':'<input id="q" type="search" placeholder="Поиск по названию" aria-label="Поиск"><details><summary>Фильтры</summary><div class="filters">'+
  select('c','Коллекция',wallet.collections)+select('state','Доступность',catalog?['Открытые','Закрытые']:['В продаже','Не продаются'])+
  number('min','От EP')+number('max','До EP')+
- (catalog?'':select('model','Модель',wallet.models)+select('ground','Фон',wallet.grounds)+select('motif','Узор',wallet.motifs)+select('tier','Редкость',wallet.tiers)+number('serial','Серийный номер'))+btn('reset','Сбросить')+'</div></details>';
+ (catalog?'':select('model','Модель',wallet.models)+select('ground','Фон',wallet.grounds)+select('motif','Узор',wallet.motifs)+select('tier','Редкость',wallet.tiers)+number('serial','Серийный номер')+number('seller','Продавец EyeGram'))+btn('reset','Сбросить')+'</div></details>';
  if(tab==='mine')$('#options').insertAdjacentHTML('beforeend','<p>Мой номер EyeGram · №'+wallet.uid+'</p>');
  if(tab==='mine'&&wallet.owner)$('#options').insertAdjacentHTML('beforeend','<label>Бейдж владельца <select id="badge">'+['Авто','Админ','Модератор','Разработчик','Поддержка','Ранний участник','Участник'].map(option).join('')+'</select></label>');
  if($('#badge'))$('#badge').value=Math.max(0,badges.indexOf(wallet.badge));
@@ -115,7 +115,7 @@ async function start(initial=0){
  for(let i=0;i<noise.data.length;i+=4)noise.data[i+3]=Math.floor(Math.random()*255);
  ctx.putImageData(noise,0,0);
  document.documentElement.style.setProperty('--grain','url('+grain.toDataURL()+')');
- try{await load();controls();await refresh();if(initial)await openGift(initial);}
+ try{await load();controls();await refresh();if(initial<0)await hub('hub',{},-initial);else if(initial)await openGift(initial);}
  catch(e){fail(e);$('#pages').innerHTML=btn('restart','Обновить');}
 }
 function renderHistory(rows){
@@ -156,7 +156,7 @@ function show(g,r=null,log=[]){
  moreBefore=log[log.length-1]?.rev;
  $('article').scrollTop=0;
 }
-function hide(){
+function hide(){silence();
  $('#veil').hidden=true;$('#confirm').hidden=true;document.body.style.overflow='';
 }
 let intent;
@@ -177,9 +177,85 @@ async function commit(body){
  await openGift(result.serial||body.serial);
  notify('Готово');
 }
+const tracks=['Без музыки','Nocturne','Violet rain','Deep orbit'];
+let audioBus=null,loopId=null,cutoff=null;
+function silence(){
+ clearInterval(loopId);
+ if(audioBus)audioBus.close();
+ audioBus=null;
+}
+function playTrack(index){
+ silence();if(!index)return;
+ const ctx=audioBus=new (window.AudioContext||window.webkitAudioContext)();
+ const notes=[[0,7,10,14,12,10,7,3],[0,4,11,14,9,7,4,11],[0,3,7,12,19,14,10,7]][index-1];
+ cutoff=ctx.createBiquadFilter();cutoff.frequency.value=1200;
+ const analyser=ctx.createAnalyser();analyser.fftSize=64;
+ cutoff.connect(analyser);analyser.connect(ctx.destination);
+ let next=ctx.currentTime;
+ function schedule(){
+ while(next<ctx.currentTime+0.6){
+ const beat=Math.floor((Date.now()/1000+next-ctx.currentTime)*3);
+ const osc=ctx.createOscillator(),gain=ctx.createGain();
+ osc.type=index===2?'triangle':'sine';
+ osc.frequency.value=[110,130.81,98][index-1]*Math.pow(2,notes[beat%8]/12);
+ gain.gain.setValueAtTime(0,next);gain.gain.linearRampToValueAtTime(.085,next+.055);
+ gain.gain.exponentialRampToValueAtTime(.0001,next+1.5);
+ osc.connect(gain);gain.connect(cutoff);osc.start(next);osc.stop(next+1.55);next+=1/3;
+ }
+ }
+ schedule();loopId=setInterval(schedule,180);
+ const levels=new Uint8Array(32);
+ function paint(){
+ if(ctx!==audioBus)return;
+ const canvas=$('#wave');if(!canvas)return;
+ analyser.getByteFrequencyData(levels);
+ const pen=canvas.getContext('2d');pen.clearRect(0,0,320,42);pen.fillStyle='#addafa';
+ levels.forEach((v,i)=>pen.fillRect(i*10,41-v/7,6,v/7+1));
+ requestAnimationFrame(paint);
+ }
+ if(!matchMedia('(prefers-reduced-motion: reduce)').matches)paint();
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)silence()});
+const esc=s=>String(s??'').replace(/[<>&"']/g,k=>'&#'+k.charCodeAt(0)+';');
+let hubData;
+async function hub(action='hub',data={},focus=0){
+ const d=hubData=await api({section:'identity',action,...data}),m=d.me;
+ const artist=d.gallery.find(x=>x.uid===focus);
+ const choices=(key,values,v)=>'<select id="'+key+'">'+values.map((t,i)=>'<option value="'+i+'" '+(i===v?'selected':'')+'>'+t+'</option>').join('')+'</select>';
+ const group=(title,body)=>'<details><summary>'+title+'</summary>'+body+'</details>';
+ const tile=x=>'<div class="art sample" style="'+style(x.theme,x.theme%10)+'"><b>'+esc(x.tag)+' '+esc(x.title||'EyeGram')+'</b><p>'+tracks[x.track]+'</p>'+
+ btn('listen:'+x.track,'Слушать')+btn('copylook:'+x.uid,'Примерить')+(x.uid!==m.id?btn((x.liked?'unstar:':'star:')+x.uid,'♥ '+x.stars):'')+btn('seller:'+x.uid,'Витрина')+'</div>';
+ $('#veil').hidden=false;document.body.style.overflow='hidden';
+ $('article').innerHTML='<section class="info society"><div class="line"><strong>EyeGram Universe</strong>'+btn('back','×')+'</div>'+
+ (artist?tile(artist):'')+
+ '<h2>'+m.rank+' · '+m.level+'</h2><p>С '+esc(m.created_at.slice(0,10))+' · '+m.owned+' подарков · '+m.days+' дней с наградой</p><p>'+m.achievements.join(' · ')+'</p>'+
+ (d.claimed?'Награда получена':btn('daily','Забрать 20 EP и уровень','primary'))+
+ '<p>По уровню за день с наградой и за каждый из первых 20 подарков в наличии.</p>'+
+ '<canvas id="wave" width="320" height="42"></canvas><div class="line">'+btn('listen:0','Стоп')+'<input aria-label="Частота фильтра" type="range" min="120" max="4800" id="tone" value="1200"></div>'+
+ group('Профиль и музыка','<input id="title" maxlength="24" placeholder="Титул" value="'+esc(m.title)+'">'+choices('theme',wallet.grounds,m.theme)+choices('track',tracks,m.track)+btn('previewSong','Слушать')+'<p><label><input id="public" type="checkbox" '+(m.public?'checked':'')+'> Показать титул, клан и музыку в профиле и галерее</label></p>'+btn('look','Сохранить','primary'))+
+ group('Кланы · сезон '+d.season,(m.tag?'<h3>['+m.tag+']</h3>'+d.team.map(x=>'<p>№'+x.uid+' · '+(x.uid===m.chief?'Лидер':x.officer?'Офицер':'Участник')+(m.id===m.chief&&x.uid!==m.id?btn('officer:'+x.uid,'Сменить ранг'):'')+'</p>').join('')+(m.id!==m.chief?btn('leaveClan','Выйти'):''):'<input id="tag" placeholder="Тег A–Z, 0–9" maxlength="6">'+choices('emblem',wallet.items.map(g=>g.name),0)+btn('createClan','Создать'))+d.clans.map(c=>'<div class="line"><img width="42" src="'+c.emblem+'.png">'+c.tag+' · '+c.members+' чел. · '+c.points+' очк.'+(!m.tag?btn('joinClan:'+c.tag,'Вступить'):'')+'</div>').join(''))+
+ group('Галерея и мастерская',d.gallery.map(tile).join('')||'Пока нет публикаций')+
+ group('Что выпустить дальше?',['Новые треки','Эмблемы','Рамки'].map((t,i)=>btn('vote:'+i,t+' · '+(d.votes.find(x=>x.choice===i)?.n||0))).join(''))+'</section>';
+ $('article').scrollTop=0;
+ $('#tone').oninput=e=>{if(cutoff)cutoff.frequency.value=Number(e.target.value)};
+ if(action!=='hub'){await load();notify('Сохранено');}
+}
 async function act(a,title){
  const [key,arg]=a.split(':'),n=Number(arg);
  switch(key){
+ case 'listen':return playTrack(n);
+ case 'previewSong':return playTrack(Number($('#track').value));
+ case 'hub':case 'daily':case 'leaveClan':return hub(key);
+ case 'vote':return hub(key,{choice:n});
+ case 'joinClan':return hub(key,{tag:arg});
+ case 'star':case 'unstar':case 'officer':return hub(key,{target:n});
+ case 'createClan':return hub(key,{tag:$('#tag').value.toUpperCase(),emblem:Number($('#emblem').value)});
+ case 'look':return hub(key,{title:$('#title').value,theme:Number($('#theme').value),track:Number($('#track').value),public:$('#public').checked});
+ case 'copylook':{
+ const x=hubData.gallery.find(y=>y.uid===n);$('#theme').value=x.theme;$('#track').value=x.track;
+ $('.society details').open=true;$('#theme').scrollIntoView();return;
+ }
+ case 'seller':hide();tab='market';offset=0;controls();$('#seller').value=n;return refresh();
  case 'close':case 'share':
  window.webkit.messageHandlers.vault.postMessage({seq:0,body:{action:key,text:key==='share'?'EyeGram · '+selected.name+(detail?' '+serial(detail.serial)+' · '+wallet.models[detail.model]+' · '+wallet.grounds[detail.ground]+' · '+wallet.motifs[detail.motif]:''):''}});return;
  case 'restart':return start();

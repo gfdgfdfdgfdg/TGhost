@@ -68,3 +68,10 @@ td b{display:inline-block;background:#87bebd18;color:#b9e2ef;font-size:11px;padd
 }
 @keyframes flicker{0%,60%{opacity:.34}27%,79%{opacity:.8}100%{opacity:.6}}
 @keyframes smoke{0%{opacity:0;transform:translate(0,20%)}38%{opacity:.6}100%{opacity:0;transform:translate(12%,-40%) scale(1.3)}}
+
+.universe{width:100%;margin-bottom:8px;color:#b8dafa;background:#202936}
+.society details{border-top:1px solid #ffffff19;margin-top:12px}
+.society summary{color:#d5e4fa;font-weight:600}
+.society input:not([type=checkbox]),.society select{width:100%;margin:5px 0;font-size:16px}
+.society canvas{width:100%}.society button{margin:3px}
+.sample{padding:18px 6px;margin-bottom:8px;border-radius:12px}.society .sample p{color:white}

@@ -466,6 +466,7 @@ async function ensureRuntimeSchema(env) {
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS eg_pins(user_id INTEGER PRIMARY KEY REFERENCES users(id),gift INTEGER,emblem TEXT)').run();
     await chaosSchema(env.DB);
     await upgradeGifts(env.DB);
+    for(const sql of socialDDL)await env.DB.prepare(sql).run();
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_credentials (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,password_hash TEXT NOT NULL,
       permissions_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
@@ -799,7 +800,72 @@ async function upgradeGifts(db){
  db.prepare(`INSERT OR IGNORE INTO eg_display SELECT p.user_id,a.serial FROM eg_pins p JOIN eg_assets a ON a.holder=p.user_id AND a.gift=p.gift WHERE NOT EXISTS(SELECT 1 FROM eg_upgrades WHERE id=1)`),
  db.prepare('INSERT OR IGNORE INTO eg_upgrades VALUES(1)')]);
 }
-const funds=`(1000+COALESCE((SELECT SUM(amount) FROM eg_events WHERE sender=? AND kind='buy'),0)
+const socialDDL=[
+ "CREATE TABLE IF NOT EXISTS eg_daily(uid INTEGER REFERENCES users(id),day INTEGER,PRIMARY KEY(uid,day))",
+ "CREATE TABLE IF NOT EXISTS eg_clan(tag TEXT PRIMARY KEY,chief INTEGER UNIQUE REFERENCES users(id),emblem INTEGER)",
+ "CREATE TABLE IF NOT EXISTS eg_member(uid INTEGER PRIMARY KEY REFERENCES users(id),tag TEXT REFERENCES eg_clan(tag),officer INTEGER DEFAULT 0)",
+ "CREATE TABLE IF NOT EXISTS eg_look(uid INTEGER PRIMARY KEY REFERENCES users(id),title TEXT,theme INTEGER,track INTEGER,public INTEGER,updated INTEGER)",
+ "CREATE TABLE IF NOT EXISTS eg_vote(uid INTEGER REFERENCES users(id),season INTEGER,topic TEXT,choice INTEGER,PRIMARY KEY(uid,season,topic))",
+ "CREATE TABLE IF NOT EXISTS eg_star(uid INTEGER REFERENCES users(id),artist INTEGER REFERENCES users(id),PRIMARY KEY(uid,artist))",
+ "CREATE TRIGGER IF NOT EXISTS eg_chief AFTER INSERT ON eg_clan BEGIN INSERT INTO eg_member(uid,tag,officer) VALUES(new.chief,new.tag,1); END"
+];
+const dailyEP='(SELECT COUNT(*)*20 FROM eg_daily WHERE uid=?)';
+async function identity(db,uid){
+ const row=await db.prepare(`SELECT u.id,u.created_at,u.role,l.title,l.theme,l.track,l.public,m.tag,m.officer,c.chief,c.emblem,
+ (SELECT COUNT(*) FROM eg_daily WHERE uid=u.id) days,
+ (SELECT COUNT(*) FROM eg_assets WHERE holder=u.id) owned,
+ (SELECT COUNT(*) FROM eg_star WHERE artist=u.id) stars
+ FROM users u LEFT JOIN eg_look l ON l.uid=u.id LEFT JOIN eg_member m ON m.uid=u.id
+ LEFT JOIN eg_clan c ON c.tag=m.tag WHERE u.id=?`).bind(uid).first();
+ const level=Math.min(100,1+row.days+Math.min(20,row.owned));
+ const rank=['Stranger','Phantom','Shadow','Spectre','Overlord','Immortal'][[10,25,50,75,100].filter(n=>n<=level).length];
+ return {...row,level,rank,achievements:[row.days>=1&&'Первый вход',row.days>=7&&'Неделя',row.owned>=5&&'Коллекционер',row.chief===uid&&'Основатель клана',row.stars>=3&&'Автор'].filter(Boolean)};
+}
+async function society(db,u,b){
+ const uid=u.id,season=Math.floor(Date.now()/2592000000),day=Math.floor(Date.now()/86400000);
+ const bad=()=>json({error:'invalid_choice'},400);
+ const num=(v,max)=>Number.isInteger(v)&&v>=0&&v<=max;
+ const run=(s,...a)=>db.prepare(s).bind(...a).run();
+ const rows=async(s,...a)=>(await db.prepare(s).bind(...a).all()).results;
+ switch(b.action){
+ case 'daily':
+ await run('INSERT OR IGNORE INTO eg_daily VALUES(?,?)',uid,day);break;
+ case 'look':
+ if(typeof b.title!=='string'||b.title.length>24||/[<>\x00-\x1f\u202e]/.test(b.title)||!num(b.theme,15)||!num(b.track,3)||typeof b.public!=='boolean')return bad();
+ await run('INSERT OR REPLACE INTO eg_look VALUES(?,?,?,?,?,unixepoch())',uid,b.title.trim(),b.theme,b.track,+b.public);break;
+ case 'createClan':case 'joinClan':
+ if(typeof b.tag!=='string'||!/^[A-Z0-9]{2,6}$/.test(b.tag))return bad();
+ if(b.action==='createClan'){
+ if(!num(b.emblem,99))return bad();
+ if(!await db.prepare('INSERT OR IGNORE INTO eg_clan SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM eg_member WHERE uid=?) RETURNING tag').bind(b.tag,uid,b.emblem,uid).first())return bad();
+ }else if(!await db.prepare('INSERT OR IGNORE INTO eg_member(uid,tag) SELECT ?,tag FROM eg_clan WHERE tag=? RETURNING uid').bind(uid,b.tag).first())return bad();
+ break;
+ case 'leaveClan':await run('DELETE FROM eg_member WHERE uid=? AND NOT EXISTS(SELECT 1 FROM eg_clan WHERE chief=?)',uid,uid);break;
+ case 'officer':
+ if(!Number.isSafeInteger(b.target)||b.target===uid)return bad();
+ if(!await db.prepare('UPDATE eg_member SET officer=1-officer WHERE uid=? AND tag IN (SELECT tag FROM eg_clan WHERE chief=?) RETURNING uid').bind(b.target,uid).first())return bad();break;
+ case 'vote':
+ if(!num(b.choice,2))return bad();
+ await run("INSERT OR REPLACE INTO eg_vote VALUES(?,?,'roadmap',?)",uid,season,b.choice);break;
+ case 'star':
+ if(!Number.isSafeInteger(b.target)||uid===b.target)return bad();
+ await run('INSERT OR IGNORE INTO eg_star SELECT ?,uid FROM eg_look WHERE uid=? AND public=1',uid,b.target);break;
+ case 'unstar':if(!Number.isSafeInteger(b.target))return bad();
+ await run('DELETE FROM eg_star WHERE uid=? AND artist=?',uid,b.target);break;
+ case 'hub':break;
+ default:return bad();
+ }
+ const me=await identity(db,uid);
+ const gallery=await rows(`SELECT l.uid,l.title,l.theme,l.track,m.tag,COUNT(s.uid) stars,MAX(s.uid=?) liked
+ FROM eg_look l JOIN users u ON u.id=l.uid LEFT JOIN eg_member m ON m.uid=l.uid LEFT JOIN eg_star s ON s.artist=l.uid
+ WHERE l.public=1 AND u.status='active' AND u.linked_to IS NULL GROUP BY l.uid ORDER BY stars DESC,l.updated DESC LIMIT 50`,uid);
+ const clans=await rows(`SELECT c.tag,c.emblem,COUNT(DISTINCT m.uid) members,COUNT(d.day) points FROM eg_clan c JOIN eg_member m ON m.tag=c.tag LEFT JOIN eg_daily d ON m.uid=d.uid AND d.day>=? GROUP BY c.tag ORDER BY points DESC LIMIT 50`,season*30);
+ const team=me.tag?await rows('SELECT uid,officer FROM eg_member WHERE tag=? ORDER BY officer DESC LIMIT 80',me.tag):[];
+ const votes=await rows("SELECT choice,COUNT(*) n FROM eg_vote WHERE season=? AND topic='roadmap' GROUP BY choice",season);
+ const claimed=!!await db.prepare('SELECT uid FROM eg_daily WHERE uid=? AND day=?').bind(uid,day).first();
+ return json({me,gallery,clans,team,votes,season,claimed});
+}
+const funds=`(1000+${dailyEP}+COALESCE((SELECT SUM(amount) FROM eg_events WHERE sender=? AND kind='buy'),0)
  -COALESCE((SELECT SUM(amount) FROM eg_events WHERE recipient=? AND kind IN ('mint','buy')),0))`;
 function renderAsset(row){
  const g=gifts[row.gift-1];
@@ -814,6 +880,8 @@ async function wornGift(env,user,policy){
  if(pin?.emblem)result.badge=pin.emblem;
  }
  if(row&&allowsGift(gifts[row.gift-1],user,policy,env)) result.gift=renderAsset(row);
+ const look=await env.DB.prepare('SELECT l.uid,l.title,l.theme,l.track,m.tag FROM eg_look l LEFT JOIN eg_member m ON m.uid=l.uid WHERE l.uid=? AND l.public=1').bind(user.id).first();
+ if(look)result.gift={...(result.gift||{}),look};
  return result;
 }
 const fields='serial,gift,holder,model,ground,motif,price,rev,created,changed,score,tier';
@@ -831,6 +899,7 @@ async function browse(db,uid,body){
  const ids=gifts.filter(g=>(!Number.isInteger(f.c)||g.c===f.c)&&g.name.toLowerCase().includes(String(f.q||'').toLowerCase())).map(g=>g.id);
  conditions.push('gift IN ('+(ids.join(',')||'0')+')');
  }
+ if(Number.isSafeInteger(f.seller)){conditions.push('holder=?');args.push(f.seller);}
  const where=conditions.join(' AND ');
  const sort=new Map([['low','price ASC'],['high','price DESC'],['rare','score ASC'],['number','serial ASC']]).get(body.sort)||'changed DESC';
  const offset=Number.isSafeInteger(body.offset)&&body.offset>0?body.offset:0;
@@ -855,7 +924,7 @@ async function trade(env,user,policy,owner,body,action){
  const a=attributes(g,edition??draw(g.weights[0]),draw(g.weights[1]),draw(g.weights[2]));
  await db.prepare(`INSERT INTO eg_assets(gift,origin,holder,model,ground,motif,paid,nonce,score,tier)
  SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${funds}>=? AND (SELECT COUNT(*) FROM eg_assets WHERE gift BETWEEN ? AND ?)<?
- ON CONFLICT(origin,nonce) DO NOTHING`).bind(g.id,uid,uid,a.model,a.ground,a.motif,cost,nonce,a.score,a.tier,uid,uid,cost,g.c*10+1,g.c*10+10,supply).run();
+ ON CONFLICT(origin,nonce) DO NOTHING`).bind(g.id,uid,uid,a.model,a.ground,a.motif,cost,nonce,a.score,a.tier,uid,uid,uid,cost,g.c*10+1,g.c*10+10,supply).run();
  const minted=await db.prepare('SELECT serial FROM eg_assets WHERE origin=? AND nonce=? AND holder=? AND gift=?').bind(uid,nonce,uid,g.id).first();
  if(!minted)return conflict();
  target=minted.serial;
@@ -887,7 +956,7 @@ async function trade(env,user,policy,owner,body,action){
  const stamp='rev=rev+1,changed=unixepoch()';
  if(action==='buy'){
  if(uid===r.holder||!Number.isSafeInteger(price)||price!==r.price)return conflict();
- update=db.prepare(`UPDATE eg_assets SET holder=?,price=NULL,${stamp} WHERE serial=? AND rev=? AND holder<>? AND price=? AND ${funds}>=price RETURNING serial`).bind(uid,serial,rev,uid,price,uid,uid);
+ update=db.prepare(`UPDATE eg_assets SET holder=?,price=NULL,${stamp} WHERE serial=? AND rev=? AND holder<>? AND price=? AND ${funds}>=price RETURNING serial`).bind(uid,serial,rev,uid,price,uid,uid,uid);
  }else{
  if(r.holder!==uid)return denied();
  if(action==='transfer'){
@@ -903,7 +972,7 @@ async function trade(env,user,policy,owner,body,action){
  return await update.first()?json({serial}):conflict();
  }
  }
- const {balance}=await db.prepare('SELECT '+funds+' balance').bind(uid,uid).first();
+ const {balance}=await db.prepare('SELECT '+funds+' balance').bind(uid,uid,uid).first();
  const {results}=await db.prepare('SELECT CAST((gift-1)/10 AS INTEGER) c,count(*) n FROM eg_assets GROUP BY 1').all();
  const owned=await db.prepare('SELECT gift,MIN(serial) serial FROM eg_assets WHERE holder=? GROUP BY gift').bind(uid).all();
  const claims=await db.prepare("SELECT nonce FROM eg_assets WHERE origin=? AND paid=0").bind(uid).all();
@@ -924,5 +993,6 @@ async function giftAction(request,env){
   const owner=ownsPanel(user,env),body=await readJson(request);
   const action=body.action||'list';
   if(action==='current')return json({badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
+  if(body.section==='identity')return society(env.DB,user,body);
   return trade(env,user,policy,owner,body,action);
 }
