@@ -1,0 +1,58 @@
+name: EyeGram 121 checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [eyegram/identity-121]
+
+permissions:
+  contents: read
+jobs:
+  source-and-toolchain:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify control server and badge rules
+        working-directory: worker
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          npm run check
+          node --check ../migration/telegram-ios/Vault/store.js
+          npm run test:store
+          npm test
+      - name: Check native policy and admin controller types before heavy dependencies
+        run: |
+          python3 -m py_compile migration/telegram-ios/build_candidate.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          src = Path("migration/telegram-ios/EyeGramAdminController.swift").read_text()
+          src += chr(10) + Path("migration/telegram-ios/EyeGramGifts.swift").read_text()
+          src += chr(10) + Path("migration/telegram-ios/EyeGramChaos.swift").read_text()
+          start = src.index("    private static let registerOwnerLogin: Void = {")
+          end = src.index("    public func activate(", start)
+          src = src[:start] + "    private static let registerOwnerLogin: Void = ()" + chr(10) + src[end:]
+          src = chr(10).join(line for line in src.splitlines() if line not in {
+              "import GGCore", "import AccountContext", "import TelegramCore", "import Postbox", "import GGHooks"})
+          (Path(os.environ["RUNNER_TEMP"]) / "Controller.swift").write_text(src)
+          PY
+          xcrun --sdk iphoneos swiftc -frontend -parse migration/telegram-ios/EyeGramAdminController.swift
+          cat > "$RUNNER_TEMP/Interfaces.swift" <<'SWIFT'
+          func eyeGramRefreshMenu() {}
+          enum EyeGramFeaturePolicy { static func set(deleted: Bool, appearance: Bool) {} }
+          SWIFT
+          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck migration/telegram-ios/EyeGramProfileMarks.swift "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
+      - name: Validate Metal kernels
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          python3 - <<'PY'
+          from pathlib import Path
+          code=Path('migration/telegram-ios/EyeGramChaos.swift').read_text().split('static let source = """')[1].split('"""')[0]
+          Path('singularity.metal').write_text(code)
+          PY
+          xcrun -sdk iphoneos metal -c singularity.metal -o "$RUNNER_TEMP/chaos.air"

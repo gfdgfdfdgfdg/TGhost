@@ -97,6 +97,8 @@ public final class EyeGramChaosView: UIView {
     private var frames: Timer?
     private var start: CFTimeInterval = 0
     private var mode = 0
+    private weak var horizon: EventHorizon?
+    private var played = false
     private let stop = UIButton(type:.system)
 
     public override init(frame:CGRect) {
@@ -139,6 +141,7 @@ public final class EyeGramChaosView: UIView {
         guard self.account != account || self.peer != peer else { return }
         self.account = account
         self.peer = peer
+        played = false
         stopped = false
         restart()
     }
@@ -147,6 +150,7 @@ public final class EyeGramChaosView: UIView {
         avatar = CGPoint(x:center.x,y:bounds.midY)
         radius = diameter/2
         stop.frame = CGRect(x:avatar.x+radius*0.68-18,y:avatar.y-radius*0.76-18,width:36,height:36)
+        if let effect = horizon, abs(effect.frame.midY-center.y)>12 || effect.bounds.width != host.bounds.width { effect.finish() }
         let next = visible && diameter>60 && host.bounds.width>160
         let changed = next != shown
         shown = next
@@ -156,6 +160,7 @@ public final class EyeGramChaosView: UIView {
     private var avatar = CGPoint.zero
     private var radius:CGFloat = 0
     private func clearArt() {
+        horizon?.finish()
         frames?.invalidate()
         frames = nil
         isHidden = true
@@ -225,6 +230,18 @@ public final class EyeGramChaosView: UIView {
         stop.accessibilityLabel = mode == 2 ? "Скрыть живой профиль" : "Остановить живой профиль"
         setNeedsDisplay()
         guard mode < 2 else { return }
+        if c.preset == "singularity", !played, let host = superview {
+            let region = frame.insetBy(dx:0,dy:-min(56,radius)).intersection(host.bounds)
+            if region.width>120,region.height>80 {
+                isHidden = true
+                if let effect = EventHorizon(host:host,region:region,moderate:mode==1,rate:c.speed) {
+                    host.insertSubview(effect,belowSubview:self)
+                    horizon = effect
+                    played = true
+                }
+                isHidden = false
+            }
+        }
         let slow = ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= 2
         let fps:Double = slow ? 12 : (mode == 0 ? 30 : 20)
         let timer = Timer(timeInterval:1/fps,repeats:true) { [weak self] timer in
@@ -236,6 +253,7 @@ public final class EyeGramChaosView: UIView {
     }
 
     public override func draw(_ rect:CGRect) {
+        if horizon?.superview != nil { return }
         guard let c = design, let ctx = UIGraphicsGetCurrentContext(), radius>0 else { return }
         let power:CGFloat = mode == 0 ? 1 : (mode == 1 ? 0.42 : 0)
         let t = mode == 2 ? CGFloat.zero : CGFloat(max(0,CACurrentMediaTime()-start))*CGFloat(c.speed)/100
@@ -452,6 +470,7 @@ private struct ChaosEditor: SwiftUI.View {
                 self.draft = ChaosDesign.template(value)
                 self.draft.lines = lines
             })) {
+                Text("Чёрная дыра").tag("singularity")
                 Text("Разлом").tag("rift")
                 Text("Эхо").tag("echo")
                 Text("Спектр").tag("spectrum")
@@ -526,5 +545,160 @@ private struct ChaosEditor: SwiftUI.View {
             timeline
         }.disabled(busy).navigationBarTitle("CHAOS ENGINE",displayMode:.inline)
         .onAppear { if self.version<0 { self.install(self.initial) } }
+    }
+}
+
+import MetalKit
+
+private final class EventHorizon: MTKView, MTKViewDelegate {
+    private let queue: MTLCommandQueue
+    private let skyPass: MTLRenderPipelineState
+    private let dustPass: MTLRenderPipelineState
+    private let pixels: MTLTexture
+    private var began: CFTimeInterval?
+    private let reduced: Bool
+    private var speed: Float = 1
+    static let source = """
+#include <metal_stdlib>
+using namespace metal;
+struct V {float4 p [[position]];float2 uv;float heat;float fade;};
+float rnd(float2 p){float3 s=fract(p.xyx*float3(.1031,.103,.0973));s+=dot(s,s.yzx+33.33);return fract((s.x+s.y)*s.z);}
+float noise2(float2 p){
+ float2 a=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+ return mix(mix(rnd(a),rnd(a+float2(1,0)),f.x),mix(rnd(a+float2(0,1)),rnd(a+1.),f.x),f.y);
+}
+float2 rot(float2 p,float a){return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));}
+vertex V sky(uint i [[vertex_id]]){
+ float2 u=float2((i<<1)&2,i&2);
+ return {float4(u*float2(2,-2)+float2(-1,1),0,1),u,0,1};
+}
+fragment float4 lens(V f [[stage_in]],constant float4 &u [[buffer(0)]]){
+ float t=u.x;
+ float growing=smoothstep(.0,1.8,t)*(1.-smoothstep(2.28,2.85,t));
+ float2 p=rot((f.uv-.5)*float2(u.y,1),.21);
+ float r=length(p),R=.163*growing+.0001;
+ float horizon=r/R;
+ float3 col=float3(.009,.011,.024);
+ if(horizon>1.){
+   float2 b=p*(1.-R*R/max(.000001,r*r));
+   float2 st=b*144.;
+   col+=float3(.48,.65,1.)*step(.986,rnd(floor(st)))*exp(-25.*length(fract(st)-.5));
+   float3 fire=float3(1.,.34,.075);
+   for(int j=0;j<2;j++){
+     float2 q=float2(p.x,(p.y+(j==0?0.:1.28*R*exp(-p.x*p.x/(4.*R*R))))*(j==0?5.4:3.3));
+     float d=length(q)/R;
+     float a=atan2(q.y,q.x)-t*4./pow(max(d,1.),1.5)+d*.74;
+     float2 field=float2(9.*d,3.*sin(a)+2.*cos(2.*a));
+     float swirl=noise2(field)+.48*noise2(field*2.35)+.25*noise2(field*5.7);
+     float energy=smoothstep(1.02,1.5,d)*exp(-.74*max(0.,d-1.6))*(.32+swirl*swirl);
+     col+=mix(fire,float3(1.,.87,.63),exp(-max(0.,d-1.4)*2.))*energy*(.95+.45*cos(a+d*.3))*(j==0?1.:.53)*growing;
+   }
+   col+=fire*.15*exp(-2.*(horizon-1.))*growing;
+ }
+ col+=float3(1.,.76,.46)*exp(-abs(horizon-1.04)*33.)*growing*1.6;
+ float shock=max(0.,t-2.42);
+ col+=float3(.41,.6,1.)*exp(-abs(r-.82*sqrt(shock))*65.-shock*3.)*smoothstep(.0,.11,shock);
+ return float4(1.-exp(-col),1);
+}
+vertex V shard(uint i [[vertex_id]],uint id [[instance_id]],constant float4 &u [[buffer(0)]]){
+ float2 grid=u.zw;
+ float2 cell=float2(id%uint(grid.x),id/uint(grid.x));
+ float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(1,0),float2(1,1),float2(0,1)};
+ float2 corner=corners[i]-.5;
+ float2 scale=float2(u.y,1);
+ float2 src=((cell+.5)/grid-.5)*scale;
+ float a=rnd(cell),b=rnd(cell+12.),c=rnd(cell+23.);
+ float t=u.x;
+ float fall=smoothstep(.13+.64*length(src)+.26*a,2.28+.15*b,t);
+ float eject=max(0.,t-2.42-.22*b);
+ float back=smoothstep(3.21+.53*a,5.6+.32*c,t);
+ float3 axis=float3(cos(a*6.283),sin(a*6.283),0);
+ axis.z=b*2.-1.;axis=normalize(axis);
+ float3 blast=axis*(.32+1.06*c)*(1.-exp(-3.2*eject));
+ blast.y+=.072*eject*eject;
+ float2 loc=rot(src,fall*fall*(5.+4.*b))*(1.-fall);
+ loc+=blast.xy/max(.43,1.-blast.z*.58);
+ loc=mix(loc,src,back)+sin(back*3.14159)*.13*rot(src,1.57);
+ float hot=fall*(1.-back);
+ float size=mix(1.008,.12+.57*c,hot);
+ float2 delta=rot(corner*scale/grid,hot*(3.+a*8.))*size;
+ float2 uv=(cell+.5+corner)/grid;
+ float fade=1.-smoothstep(.80,1.,fall)*(1.-smoothstep(0.,.16,eject));
+ return {float4((loc+delta)/scale*float2(2,-2),0,1),uv,hot,fade};
+}
+fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
+ constexpr sampler s(filter::linear,address::clamp_to_edge);
+ float3 base=tex.sample(s,f.uv).rgb;
+ float3 plasma=mix(float3(1.,.38,.08),float3(.34,.74,1.),smoothstep(.26,.65,f.uv.x));
+ return float4(mix(base,plasma+.32*base,f.heat*.86),f.fade);
+}
+"""
+
+    init?(host:UIView, region:CGRect, moderate:Bool, rate:Int) {
+        guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue(),
+              let library = try? gpu.makeLibrary(source:Self.source, options:nil) else { return nil }
+        func pass(_ vertex:String,_ fragment:String) -> MTLRenderPipelineState? {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = library.makeFunction(name:vertex)
+            d.fragmentFunction = library.makeFunction(name:fragment)
+            let attachment = d.colorAttachments[0]!
+            attachment.pixelFormat = .bgra8Unorm
+            attachment.isBlendingEnabled = true
+            attachment.sourceRGBBlendFactor = .sourceAlpha
+            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            return try? gpu.makeRenderPipelineState(descriptor:d)
+        }
+        guard let first = pass("sky","lens"),let second = pass("shard","pigment") else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(2,UIScreen.main.scale)
+        format.opaque = true
+        let shot = UIGraphicsImageRenderer(size:region.size,format:format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(origin:.zero,size:region.size))
+            context.cgContext.translateBy(x:-region.minX,y:-region.minY)
+            host.layer.render(in:context.cgContext)
+        }
+        guard let cg = shot.cgImage,let texture = try? MTKTextureLoader(device:gpu).newTexture(cgImage:cg,options:[.SRGB:false]) else { return nil }
+        self.queue = queue
+        self.skyPass = first
+        self.dustPass = second
+        self.pixels = texture
+        self.reduced = moderate || ProcessInfo.processInfo.isLowPowerModeEnabled
+        super.init(frame:region,device:gpu)
+        self.speed = Float(rate)/100
+        isUserInteractionEnabled = false
+        preferredFramesPerSecond = reduced ? 30 : 60
+        alpha = 0
+        delegate = self
+    }
+    required init(coder:NSCoder) { fatalError() }
+    func mtkView(_ view:MTKView,drawableSizeWillChange size:CGSize) {}
+    func finish() {
+        isPaused = true
+        delegate = nil
+        removeFromSuperview()
+    }
+    func draw(in view:MTKView) {
+        let now = CACurrentMediaTime()
+        if began == nil { began = now }
+        let t = Float(now-(began ?? now))*speed
+        guard t<6.2,window != nil,!UIAccessibility.isReduceMotionEnabled else { finish();return }
+        guard let target = currentRenderPassDescriptor, let surface = currentDrawable,
+              let cmd = queue.makeCommandBuffer(),let encoder = cmd.makeRenderCommandEncoder(descriptor:target) else { finish();return }
+        let ratio = Float(bounds.width/max(1,bounds.height))
+        let nx = reduced ? 96 : 196
+        let ny = max(1,Int(Float(nx)/ratio))
+        var u = SIMD4<Float>(t,ratio,Float(nx),Float(ny))
+        encoder.setRenderPipelineState(skyPass)
+        encoder.setFragmentBytes(&u,length:16,index:0)
+        encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+        encoder.setRenderPipelineState(dustPass)
+        encoder.setVertexBytes(&u,length:16,index:0)
+        encoder.setFragmentTexture(pixels,index:0)
+        encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:6,instanceCount:nx*ny)
+        encoder.endEncoding()
+        cmd.present(surface)
+        cmd.commit()
+        alpha = CGFloat(max(0,min(1,min(t*6,(6.2-t)*4)))) * (reduced ? 0.62 : 1)
     }
 }
