@@ -3,34 +3,15 @@ name: Deploy EyeGram Control Worker
 on:
   workflow_dispatch:
   push:
-    branches: [eyegram/admin-119]
+    branches: [eyegram/control-120]
     paths: ['.github/workflows/deploy-control-worker.yml']
 
 permissions:
   contents: read
 
 jobs:
-  verify-live:
-    if: github.event.head_commit.message == 'Verify current EyeGram 119 rollout without redeploying'
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      - name: Verify current production revision and API contracts
-        shell: bash
-        run: |
-          set -euo pipefail
-          BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
-          for n in 1 2 3; do
-            curl -fsS "$BASE/health?check=$n" | jq -e '.policy_protocol==2 and .admin_revision==119'
-            sleep 2
-          done
-          code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-119' -d '{}' "$BASE/api/v2/installations")
-          echo "Installation validation $code"
-          test "$code" = 400
-          jq -e '.error=="invalid_installation"' "$RUNNER_TEMP/check.json"
-          test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/admin/users")" = 401
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram 119 admin controls and exclusive profile badges'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram 120 gifts and live profiles'
     concurrency: eyegram-production
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -71,6 +52,12 @@ jobs:
           sed -i "s/REPLACE_WITH_D1_DATABASE_ID/$DB_ID/" wrangler.toml
           echo "D1 database resolved" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Confirm existing schema and record recovery point
+        working-directory: worker
+        run: |
+          npx wrangler d1 time-travel info eyegram-control
+          npx wrangler d1 execute eyegram-control --remote --command="SELECT COUNT(*) AS accounts FROM users; SELECT COUNT(*) AS overrides FROM user_feature_overrides;"
+
       - name: Apply D1 schema
         working-directory: worker
         run: npx wrangler d1 execute eyegram-control --remote --file=schema.sql
@@ -86,11 +73,19 @@ jobs:
           set -euo pipefail
           BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
           for i in {1..12}; do
-            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119'; then break; fi
+            if curl -fsS --max-time 10 "$BASE/health" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'; then break; fi
             sleep 5
           done
-          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2 and .admin_revision == 119'
-          code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-114' -d '{}' "$BASE/api/v2/installations")
+          curl -fsS "$BASE/health" | jq -e '.policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'
+          code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-120' -d '{}' "$BASE/api/v2/installations")
           test "$code" = 400
           jq -e '.error == "invalid_installation"' "$RUNNER_TEMP/check.json"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/admin/users")" = 401
+
+          for endpoint in gifts chaos/read chaos/editor; do
+            code=$(curl -sS --max-time 25 -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer $(openssl rand -hex 32)" -d '{}' "$BASE/api/v2/$endpoint")
+            echo "$endpoint HTTP $code"
+            test "$code" = 401
+            jq -e '.error=="unauthorized"' "$RUNNER_TEMP/check.json"
+          done
+          npx wrangler d1 execute eyegram-control --remote --command="SELECT COUNT(*) AS accounts FROM users; SELECT COUNT(*) AS overrides FROM user_feature_overrides; SELECT COUNT(*) AS gifts FROM eg_assets; SELECT COUNT(*) AS live_profiles FROM profile_chaos;"
