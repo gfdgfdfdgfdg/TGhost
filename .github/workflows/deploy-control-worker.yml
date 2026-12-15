@@ -79,7 +79,12 @@ jobs:
           for endpoint in gifts chaos/read chaos/editor; do
             code=$(curl -sS --max-time 25 -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer $(openssl rand -hex 32)" -d '{}' "$BASE/api/v2/$endpoint")
             echo "$endpoint HTTP $code"
-            test "$code" = 401
-            jq -e '.error=="unauthorized"' "$RUNNER_TEMP/check.json"
+            if [ "$endpoint" = gifts ]; then
+              test "$code" = 401
+              jq -e '.error=="unauthorized"' "$RUNNER_TEMP/check.json"
+            else
+              test "$code" = 403
+              jq -e '.error=="forbidden"' "$RUNNER_TEMP/check.json"
+            fi
           done
           npx wrangler d1 execute eyegram-control --remote --command="SELECT COUNT(*) AS accounts FROM users; SELECT COUNT(*) AS overrides FROM user_feature_overrides; SELECT COUNT(*) AS gifts FROM eg_assets; SELECT COUNT(*) AS live_profiles FROM profile_chaos;"
