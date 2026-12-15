@@ -34,3 +34,17 @@ test('only recipient can accept and both items move exactly once',async()=>{
  assert.equal((await req(a,'mine')).json.rows[0].serial,want);
  assert.equal((await req(b,'mine')).json.rows[0].serial,give);
 });
+test('Dutch auction settles at current quote once, stale offer cannot overcharge',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env);
+ const req=(u,action,rest={})=>call(env,'/api/v2/gifts',{token:u.key,method:'POST',body:{action,...rest}});
+ const serial=(await req(a,'mint',{id:1,cost:0})).json.serial;
+ assert.equal((await req(a,'auction',{serial,rev:0,price:600})).status,200);
+ env.DB.sql.exec('UPDATE eg_dutch SET opened=unixepoch()-36005');
+ assert.equal((await req(b,'buy',{serial,rev:1,price:600})).status,409);
+ const {item}=(await req(b,'detail',{serial})).json;
+ assert.equal(item.price,300);
+ assert.equal((await req(b,'buy',{serial,rev:item.rev,price:300})).status,200);
+ assert.equal((await req(b,'list')).json.balance,700);
+ assert.equal((await req(a,'list')).json.balance,1300);
+ assert.equal(env.DB.sql.prepare('SELECT count(*) n FROM eg_dutch').get().n,0);
+});

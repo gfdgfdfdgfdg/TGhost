@@ -143,13 +143,13 @@ function show(g,r=null,log=[]){
  }else if(mine){
  if(g.allowed){
  actions+=wallet.gift?.serial===r.serial?btn('remove','Убрать из профиля'):btn('wear','В профиль','primary');
- actions+=price?btn('reprice','Изменить цену')+btn('cancel','Снять с продажи'):btn('sell','Выставить на продажу')+btn('transfer','Передать');
+ actions+=price?(r.auction?'':btn('reprice','Изменить цену'))+btn('cancel','Снять с продажи'):btn('auction','Аукцион ↓')+btn('sell','Выставить на продажу')+btn('transfer','Передать');
  }
  }else if(price&&g.allowed)actions+=btn('buy','Купить за '+ep(price),'primary');
  $('#veil').hidden=false;document.body.style.overflow='hidden';
  $('article').innerHTML='<div class="hero art" style="'+style(b,p,r?.tier)+'"><div class="tools">'+btn('menu','⋯')+btn('back','×')+'</div><div class="object '+effect+'" style="--icon:url('+photo(g,m)+')"><img src="'+photo(g,m)+'" alt=""><div class="shine"></div></div><h2>'+g.name+' <span>'+(r?serial(r.serial):wallet.models[m])+'</span></h2><b>'+(r?(price?'В продаже · '+ep(price):'Не продаётся'):label(g,m))+'</b></div>'+
  '<section class="info"><div id="menu" hidden>'+btn('share','Поделиться')+btn('set:'+g.c,'К коллекции')+'</div><table>'+info+
- row('Коллекция',wallet.collections[g.c])+row('Тираж',fmt(wallet.counts[g.c])+' из '+fmt(wallet.supply))+row(r?'Цена':'Выпуск',r?(price?ep(price):'—'):label(g,m))+'</table><p>'+
+ (r?.auction?row('Аукцион','Старт '+ep(r.auction)+' · −5% в час до 50%'):'')+row('Коллекция',wallet.collections[g.c])+row('Тираж',fmt(wallet.counts[g.c])+' из '+fmt(wallet.supply))+row(r?'Цена':'Выпуск',r?(price?ep(price):'—'):label(g,m))+'</table><p>'+
  (r?'Проценты показывают шансы при обычном выпуске.':wallet.owner?'Владелец может выбрать модель. Узор и фон случайны.':'Предпросмотр. Модель, фон и узор выпадут случайно.')+
  (!g.allowed?' Требуется доступ «'+gates[g.gate]+'».':'')+'</p><div class="actions">'+actions+'</div>'+
  (r?prices(log)+'<details><summary>История операций</summary><div id="log">'+renderHistory(log)+'</div></details>':'')+'</section>';
@@ -161,7 +161,7 @@ function hide(){silence();
 }
 let intent;
 function ask(action,title){
- const field=action==='transfer'?'Номер получателя EyeGram':action==='sell'||action==='reprice'?'Цена в EP (1–1 000 000)':'';
+ const field=action==='auction'?'Старт 20–1 000 000 EP. Каждый час −5% от старта, через 10 часов цена фиксируется на половине.':action==='transfer'?'Номер получателя EyeGram':action==='sell'||action==='reprice'?'Цена в EP (1–1 000 000)':'';
  intent={action,id:selected.id,cost:selected.cost,serial:detail?.serial,rev:detail?.rev,price:detail?.price,model:preview};
  if(action==='mint')intent.nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
  $('#confirm').hidden=false;
@@ -307,7 +307,7 @@ async function act(a,title){
  return commit(intent);
  }
  case 'wear':case 'remove':return commit({action:key,serial:detail.serial});
- case 'mint':case 'sell':case 'cancel':case 'transfer':case 'reprice':case 'buy':return ask(key,title);
+ case 'auction':case 'mint':case 'sell':case 'cancel':case 'transfer':case 'reprice':case 'buy':return ask(key,title);
  }
 }
 async function guarded(fn){

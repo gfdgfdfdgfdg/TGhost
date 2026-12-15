@@ -837,6 +837,9 @@ async function swap(env,user,policy,b) {
  return ok?json({ok:true}):fail();
 }
 const socialDDL=[
+ "CREATE TABLE IF NOT EXISTS eg_dutch(serial INTEGER PRIMARY KEY REFERENCES eg_assets(serial),start INTEGER NOT NULL,opened INTEGER NOT NULL DEFAULT(unixepoch()))",
+ "CREATE TRIGGER IF NOT EXISTS eg_dutch_open AFTER INSERT ON eg_dutch BEGIN UPDATE eg_assets SET price=new.start,rev=rev+1,changed=unixepoch() WHERE serial=new.serial; END",
+ "CREATE TRIGGER IF NOT EXISTS eg_dutch_close AFTER UPDATE ON eg_assets WHEN new.price IS NULL BEGIN DELETE FROM eg_dutch WHERE serial=new.serial; END",
  "CREATE TABLE IF NOT EXISTS eg_swap(id INTEGER PRIMARY KEY,sender INTEGER,recipient INTEGER,give INTEGER,want INTEGER,ar INTEGER,br INTEGER,state INTEGER DEFAULT 0,expires INTEGER DEFAULT(unixepoch()+86400))",
  "CREATE TRIGGER IF NOT EXISTS eg_accept AFTER UPDATE OF state ON eg_swap WHEN new.state=1 AND old.state=0 BEGIN UPDATE eg_assets SET holder=CASE serial WHEN new.give THEN new.recipient ELSE new.sender END,rev=rev+1,changed=unixepoch() WHERE serial IN(new.give,new.want); END",
  "CREATE TABLE IF NOT EXISTS eg_daily(uid INTEGER REFERENCES users(id),day INTEGER,PRIMARY KEY(uid,day))",
@@ -922,7 +925,8 @@ async function wornGift(env,user,policy){
  if(look)result.gift={...(result.gift||{}),look};
  return result;
 }
-const fields='serial,gift,holder,model,ground,motif,price,rev,created,changed,score,tier';
+const fields='serial,gift,holder,model,ground,motif,price,rev,created,changed,score,tier,(SELECT start FROM eg_dutch d WHERE d.serial=eg_assets.serial) AS auction';
+const duePrice='(SELECT max(1,start-(start*min(10,max(0,(unixepoch()-opened)/3600)))/20) FROM eg_dutch d WHERE d.serial=eg_assets.serial)';
 async function browse(db,uid,body){
  const conditions=[body.action==='mine'?'holder=?':'price IS NOT NULL'],args=body.action==='mine'?[uid]:[];
  const f=body.filters||{};
@@ -950,6 +954,10 @@ async function trade(env,user,policy,owner,body,action){
  const conflict=()=>json({error:'stale_or_insufficient_funds'},409);
  const denied=()=>json({error:'gift_locked'},403);
  let target=serial;
+ if(['market','mine','detail','buy'].includes(action)){
+   await db.prepare(`UPDATE eg_assets SET price=${duePrice},rev=rev+1,changed=unixepoch()
+     WHERE serial IN(SELECT serial FROM eg_dutch WHERE opened<=unixepoch()-3600) AND price>${duePrice}`).run();
+ }
  if(action==='market'||action==='mine')return browse(db,uid,body);
  if(action==='equip'||action==='mint'){
  const g=Number.isInteger(body.id)?gifts[body.id-1]:null;
@@ -994,15 +1002,19 @@ async function trade(env,user,policy,owner,body,action){
  const stamp='rev=rev+1,changed=unixepoch()';
  if(action==='buy'){
  if(uid===r.holder||!Number.isSafeInteger(price)||price!==r.price)return conflict();
- update=db.prepare(`UPDATE eg_assets SET holder=?,price=NULL,${stamp} WHERE serial=? AND rev=? AND holder<>? AND price=? AND ${funds}>=price RETURNING serial`).bind(uid,serial,rev,uid,price,uid,uid,uid);
+ update=db.prepare(`UPDATE eg_assets SET holder=?,price=NULL,${stamp} WHERE serial=? AND rev=? AND holder<>? AND price=? AND price=COALESCE(${duePrice},price) AND ${funds}>=price RETURNING serial`).bind(uid,serial,rev,uid,price,uid,uid,uid);
  }else{
  if(r.holder!==uid)return denied();
- if(action==='transfer'){
+ if(action==='auction'){
+ if(!Number.isSafeInteger(price)||price<20||price>1000000||r.price!==null)return conflict();
+ update=db.prepare('INSERT INTO eg_dutch(serial,start) SELECT serial,? FROM eg_assets WHERE serial=? AND holder=? AND rev=? AND price IS NULL RETURNING serial').bind(price,serial,uid,rev);
+ }else if(action==='transfer'){
  if(r.price!==null||!Number.isSafeInteger(body.to)||body.to===uid)return conflict();
  const dest=await db.prepare('SELECT * FROM users WHERE id=?').bind(body.to).first();
  if(!dest||dest.linked_to||!allowsGift(g,dest,await policyForUser(env,dest),env))return denied();
  update=db.prepare(`UPDATE eg_assets SET holder=?,${stamp} WHERE serial=? AND rev=? AND holder=? AND price IS NULL RETURNING serial`).bind(dest.id,serial,rev,uid);
  }else if(['sell','reprice','cancel'].includes(action)){
+ if(r.auction&&action==='reprice')return conflict();
  if((action==='sell')!==(r.price===null)||action!=='cancel'&&(!Number.isSafeInteger(price)||price<1||price>1000000||price===r.price))return conflict();
  update=db.prepare(`UPDATE eg_assets SET price=?,${stamp} WHERE serial=? AND rev=? AND holder=? RETURNING serial`).bind(action==='cancel'?null:price,serial,rev,uid);
  }else return json({error:'invalid_action'},400);
