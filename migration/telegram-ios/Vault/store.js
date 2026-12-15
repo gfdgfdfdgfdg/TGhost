@@ -33,7 +33,7 @@ function api(body){
  });
 }
 function fail(err){
- notify(({gift_locked:'Проверьте права владельца и получателя.',stale_or_insufficient_funds:'Проверьте цену, остаток EP и доступность подарка.',not_found:'Подарок не найден.'})[err.message]||'Нет ответа. Обновите данные перед повтором.');
+ notify(({invalid_choice:'Проверьте тег, название или выбранное действие.',invalid_action:'Для этой функции требуется сервер EyeGram 121.',gift_locked:'Проверьте права владельца и получателя.',stale_or_insufficient_funds:'Проверьте цену, остаток EP и доступность подарка.',not_found:'Подарок не найден.'})[err.message]||'Нет ответа. Обновите данные перед повтором.');
 }
 function style(b,p,t=0){
  return '--base:'+colors[b]+';--pattern:url('+symbols[p]+'.png);--gem:'+grades[t];
@@ -108,6 +108,8 @@ async function refresh(){
 async function load(){
  wallet=await api({action:'list'});
  $('#balance').textContent=ep(wallet.balance);
+ const entry=$('[data-a="hub"]');
+ if(entry&&wallet.identityRevision!==121)entry.textContent='Universe · ожидает обновления сервера';
 }
 async function start(initial=0){
  const grain=document.createElement('canvas');grain.width=grain.height=96;
@@ -143,7 +145,7 @@ function show(g,r=null,log=[]){
  }else if(mine){
  if(g.allowed){
  actions+=wallet.gift?.serial===r.serial?btn('remove','Убрать из профиля'):btn('wear','В профиль','primary');
- actions+=price?(r.auction?'':btn('reprice','Изменить цену'))+btn('cancel','Снять с продажи'):btn('auction','Аукцион ↓')+btn('sell','Выставить на продажу')+btn('transfer','Передать');
+ actions+=price?(r.auction?'':btn('reprice','Изменить цену'))+btn('cancel','Снять с продажи'):(wallet.identityRevision===121?btn('auction','Аукцион ↓'):'')+btn('sell','Выставить на продажу')+btn('transfer','Передать');
  }
  }else if(price&&g.allowed)actions+=btn('buy','Купить за '+ep(price),'primary');
  $('#veil').hidden=false;document.body.style.overflow='hidden';
@@ -193,6 +195,7 @@ function playTrack(index){
  cutoff.connect(analyser);analyser.connect(ctx.destination);
  let next=ctx.currentTime;
  function schedule(){
+ next=Math.max(next,ctx.currentTime);
  while(next<ctx.currentTime+0.6){
  const beat=Math.floor((Date.now()/1000+next-ctx.currentTime)*3);
  const osc=ctx.createOscillator(),gain=ctx.createGain();
@@ -220,6 +223,7 @@ const esc=s=>String(s??'').replace(/[<>&"']/g,k=>'&#'+k.charCodeAt(0)+';');
 let hubData;
 async function hub(action='hub',data={},focus=0){
  const d=hubData=await api({section:'identity',action,...data}),m=d.me;
+ silence();
  const artist=d.gallery.find(x=>x.uid===focus);
  const choices=(key,values,v)=>'<select id="'+key+'">'+values.map((t,i)=>'<option value="'+i+'" '+(i===v?'selected':'')+'>'+t+'</option>').join('')+'</select>';
  const group=(title,body)=>'<details><summary>'+title+'</summary>'+body+'</details>';
@@ -242,6 +246,7 @@ async function hub(action='hub',data={},focus=0){
  if(action!=='hub'){await load();notify('Сохранено');}
 }
 async function offers(){
+ silence();
  const {results}=await api({action:'offers'});
  $('article').innerHTML='<section class="info"><div class="line"><strong>Обмен · 24 часа</strong>'+btn('back','×')+'</div><p>Укажи серийные номера двух подарков вне продажи. После согласия получателя предметы поменяются владельцами.</p><input type="number" placeholder="Отдаю №" id="give"><input type="number" placeholder="Получаю №" id="want">'+btn('offerSwap','Предложить обмен')+results.map(o=>'<p>От '+o.sender+' для '+o.recipient+' · '+btn('detail:'+o.give,serial(o.give))+' ⇄ '+btn('detail:'+o.want,serial(o.want))+'</p>'+(o.recipient===wallet.uid?btn('agree:'+o.id,'Принять обмен'):'')+btn('decline:'+o.id,'Отменить')).join('')+'</section>';
 }
@@ -260,7 +265,8 @@ async function act(a,title){
  case 'acceptSwap':case 'decline':await api({action:key,offer:n});await load();await refresh();return offers();
  case 'listen':return playTrack(n);
  case 'previewSong':return playTrack(Number($('#track').value));
- case 'hub':case 'daily':case 'leaveClan':return hub(key);
+ case 'hub':if(wallet.identityRevision!==121){await load();if(wallet.identityRevision!==121)return notify('Для Universe требуется обновление сервера до 121.');}return hub();
+ case 'daily':case 'leaveClan':return hub(key);
  case 'vote':return hub(key,{choice:n});
  case 'joinClan':return hub(key,{tag:arg});
  case 'star':case 'unstar':case 'officer':return hub(key,{target:n});

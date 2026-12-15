@@ -25,7 +25,7 @@ async function route(request, env) {
   }
   if(request.method==='POST' && path==='/api/v2/gifts')return giftAction(request,env);
   if (request.method === 'POST' && path === '/api/v2/badges/read') return readBadge(request,env);
-  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, gifts_revision:120, policy_protocol: 2 });
+  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, gifts_revision:120, identity_revision:121, policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
   if (request.method === 'GET' && path === '/admin') return html(adminPage());
@@ -1032,7 +1032,7 @@ async function trade(env,user,policy,owner,body,action){
  const {results}=await db.prepare('SELECT CAST((gift-1)/10 AS INTEGER) c,count(*) n FROM eg_assets GROUP BY 1').all();
  const owned=await db.prepare('SELECT gift,MIN(serial) serial FROM eg_assets WHERE holder=? GROUP BY gift').bind(uid).all();
  const claims=await db.prepare("SELECT nonce FROM eg_assets WHERE origin=? AND paid=0").bind(uid).all();
- return json({owner,uid,balance,claims:claims.results.map(x=>x.nonce),collections,grounds,motifs,models,tiers,supply,
+ return json({owner,uid,balance,identityRevision:121,claims:claims.results.map(x=>x.nonce),collections,grounds,motifs,models,tiers,supply,
  counts:collections.map((_,c)=>results.find(r=>r.c===c)?.n||0),
  items:gifts.map(g=>({...g,cost:owner?0:g.cost,serial:owned.results.find(r=>r.gift===g.id)?.serial||0,allowed:allowsGift(g,user,policy,env)})),
  badge:displayBadge(user,policy),...await wornGift(env,user,policy)});

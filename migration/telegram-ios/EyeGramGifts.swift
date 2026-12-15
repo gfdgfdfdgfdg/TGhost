@@ -75,7 +75,7 @@ private final class EyeGramVault: UIViewController, WKNavigationDelegate {
         }
         EyeGramAccess.shared.giftCall(account,body:body) { [weak self] value in
             let result = value ?? ["error":"network_error"]
-            if result["error"] == nil && ["wear","badge","transfer","remove"].contains(action) {
+            if result["error"] == nil && ["wear","badge","transfer","remove","look","acceptSwap","daily","joinClan","leaveClan","createClan"].contains(action) {
                 NotificationCenter.default.post(name:Notification.Name("EyeGram.BadgeChanged"),object:nil)
             }
             guard let data = try? JSONSerialization.data(withJSONObject:result) else { return }
