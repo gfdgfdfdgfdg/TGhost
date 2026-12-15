@@ -25,7 +25,13 @@ private struct ChaosDesign: Codable {
     static func template(_ name:String) -> ChaosDesign {
         var c = ChaosDesign()
         c.preset = name
-        if name == "echo" {
+        if name == "wings" {
+            c.colors = ["#D8EFFF","#566687","#CFF4FF"]
+            c.sequence = ["particles","zoom","chromatic"]
+        } else if name == "inferno" || name == "ice" {
+            c.colors = name == "ice" ? ["#DCF8FF","#55C8FF","#A390FF"] : ["#FFE2AC","#E44420","#FD7228"]
+            c.sequence = ["particles","visions","blur"]
+        } else if name == "echo" {
             c.colors = ["#D8FFEF","#63C8DD","#A396FF"]
             c.font = "serif"
             c.sequence = ["visions","blur","particles","zoom"]
@@ -99,6 +105,7 @@ public final class EyeGramChaosView: UIView {
     private var mode = 0
     private weak var horizon: EventHorizon?
     private var played = false
+    private let parallax = UIInterpolatingMotionEffect(keyPath:"center.x",type:.tiltAlongHorizontalAxis)
     private let stop = UIButton(type:.system)
 
     public override init(frame:CGRect) {
@@ -160,6 +167,7 @@ public final class EyeGramChaosView: UIView {
     private var avatar = CGPoint.zero
     private var radius:CGFloat = 0
     private func clearArt() {
+        removeMotionEffect(parallax)
         horizon?.finish()
         frames?.invalidate()
         frames = nil
@@ -230,6 +238,11 @@ public final class EyeGramChaosView: UIView {
         stop.accessibilityLabel = mode == 2 ? "Скрыть живой профиль" : "Остановить живой профиль"
         setNeedsDisplay()
         guard mode < 2 else { return }
+        if c.preset == "wings" && mode == 0 {
+            parallax.minimumRelativeValue = -4
+            parallax.maximumRelativeValue = 4
+            addMotionEffect(parallax)
+        }
         if c.preset == "singularity", !played, let host = superview {
             let region = frame.insetBy(dx:0,dy:-min(56,radius)).intersection(host.bounds)
             if region.width>120,region.height>80 {
@@ -252,6 +265,61 @@ public final class EyeGramChaosView: UIView {
         RunLoop.main.add(timer,forMode:.common)
     }
 
+    private func wings(_ ctx:CGContext,_ t:CGFloat,_ strength:CGFloat) {
+        let span = max(0,min(132,bounds.midX-radius-8))
+        guard span>28,let gradient = CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),
+            colors:[UIColor.black.cgColor,ink[1].cgColor,UIColor.white.cgColor,ink[0].cgColor,UIColor.black.cgColor] as CFArray,
+            locations:[0,0.28,0.4,0.61,1]) else { return }
+        for side in [-1,1] {
+            ctx.saveGState()
+            ctx.scaleBy(x:CGFloat(side),y:1)
+            ctx.translateBy(x:radius-3,y:0)
+            for layer in 0..<3 {
+                for j in (0..<9).reversed() {
+                    let k = CGFloat(j)/8
+                    let a = CGFloat(layer)
+                    let beat = sin(2*t-0.7*k-0.22*a)*strength
+                    let length = span*(1-0.23*a)*(1-k*0.41)
+                    let tip = radius*(-0.84+1.57*k+beat*0.12)
+                    let base = radius*(k-0.5)*0.46
+                    let blade = UIBezierPath()
+                    blade.move(to:CGPoint(x:0,y:base))
+                    blade.addCurve(to:CGPoint(x:length,y:tip),
+                        controlPoint1:CGPoint(x:length*0.45,y:base-radius*0.57),
+                        controlPoint2:CGPoint(x:length*0.52,y:tip+radius*0.33))
+                    blade.addQuadCurve(to:CGPoint(x:0,y:base+7),
+                        controlPoint:CGPoint(x:length*0.42,y:tip+radius*0.56))
+                    blade.close()
+                    ctx.saveGState()
+                    blade.addClip()
+                    ctx.drawLinearGradient(gradient,start:CGPoint(x:0,y:base-16),
+                        end:CGPoint(x:length,y:tip+14),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+                    ctx.restoreGState()
+                    ink[2].withAlphaComponent(0.58).setStroke()
+                    blade.lineWidth = 0.6
+                    blade.stroke()
+                }
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    private func mist(_ ctx:CGContext,_ time:CGFloat,_ cold:Bool) {
+        let count = mode == 0 ? 20 : 10
+        let color = cold ? ink[1] : ink[2]
+        guard let gradient = CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),
+            colors:[color.withAlphaComponent(0.27).cgColor,color.withAlphaComponent(0).cgColor] as CFArray,locations:nil) else { return }
+        for i in 0..<count {
+            let k = CGFloat(i)
+            let phase = (time*0.19+k*0.618).truncatingRemainder(dividingBy:1)
+            let x = (k.truncatingRemainder(dividingBy:2)==0 ? CGFloat(1) : -1)*(radius+12+sin(7*k+phase*5)*22)
+            let pos = CGPoint(x:x,y:radius*(1-2*phase))
+            ctx.saveGState()
+            ctx.setAlpha(sin(phase*CGFloat.pi))
+            ctx.drawRadialGradient(gradient,startCenter:pos,startRadius:0,endCenter:pos,endRadius:radius*(0.32+0.54*phase),options:[])
+            ctx.restoreGState()
+        }
+    }
     public override func draw(_ rect:CGRect) {
         if horizon?.superview != nil { return }
         guard let c = design, let ctx = UIGraphicsGetCurrentContext(), radius>0 else { return }
@@ -278,6 +346,8 @@ public final class EyeGramChaosView: UIView {
         ctx.translateBy(x:avatar.x+shake*2*sin(12*t),y:avatar.y+shake*1.5*cos(9*t))
         let scale = 1+0.07*zoom
         ctx.scaleBy(x:scale,y:scale)
+        if c.preset == "wings" { wings(ctx,t,power) }
+        if c.preset == "inferno" || c.preset == "ice" { mist(ctx,t,c.preset == "ice") }
         for i in 0..<3 {
             let a = CGFloat(i)*2.094 + t*0.36
             let ring = UIBezierPath(arcCenter: .zero,radius:radius+3+fringe*CGFloat(i),startAngle:a,endAngle:a+1.67,clockwise:true)
@@ -329,6 +399,9 @@ public final class EyeGramChaosView: UIView {
         func paint(_ dx:CGFloat,_ dy:CGFloat,_ color:UIColor,_ opacity:CGFloat) {
             guard opacity>0.01 else { return }
             attributes[.foregroundColor] = color.withAlphaComponent(opacity)
+            if c.preset == "inferno" || c.preset == "ice" {
+                ctx.setShadow(offset:CGSize(width:0,height:-1.5),blur:4+2*sin(t*3),color:ink[1].cgColor)
+            }
             text.draw(with:area.offsetBy(dx:dx,dy:dy),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attributes,context:nil)
         }
         paint(9*sin(t*2),-12*echo,ink[1],echo*0.36)
@@ -471,6 +544,9 @@ private struct ChaosEditor: SwiftUI.View {
                 self.draft.lines = lines
             })) {
                 Text("Чёрная дыра").tag("singularity")
+                Text("Стальные крылья").tag("wings")
+                Text("Пламя и дым").tag("inferno")
+                Text("Ледяной туман").tag("ice")
                 Text("Разлом").tag("rift")
                 Text("Эхо").tag("echo")
                 Text("Спектр").tag("spectrum")
