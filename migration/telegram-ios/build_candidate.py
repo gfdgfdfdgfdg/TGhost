@@ -445,7 +445,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=120", "--configuration=release_arm64"]
+           "--buildNumber=121", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -462,7 +462,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build120-ARM64.ipa"
+    target = out / "EyeGram-13.0-build121-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -508,9 +508,13 @@ try:
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
-        assert str(info.get("CFBundleVersion")) == "120", "Unexpected build number"
+        assert str(info.get("CFBundleVersion")) == "121", "Unexpected build number"
         assert info.get("MinimumOSVersion")
         executable = info.get("CFBundleExecutable", "Telegram")
+        for asset in assets:
+            member = app_prefix + "Vault/" + asset
+            assert z.namelist().count(member) == 1, "Missing or duplicate " + asset
+            assert z.read(member) == (vault / asset).read_bytes(), "Invalid Vault asset " + asset
         assert app_prefix + executable in names, "Missing app executable"
         assert app_prefix + "Assets.car" in names, "Missing asset catalog"
         assert any(name.startswith(app_prefix + "Frameworks/") for name in names), "Missing embedded frameworks"
