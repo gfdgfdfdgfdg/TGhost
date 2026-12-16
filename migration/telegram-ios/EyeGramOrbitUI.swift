@@ -157,6 +157,9 @@ final class EGOrbitFace: UIView {
     private var built = false
     private var resting = false
     private var hovered = false
+    private var visibilityCheck:Timer?
+    private var running:Bool?
+    deinit { visibilityCheck?.invalidate() }
     override init(frame:CGRect) {
         super.init(frame:frame)
         isAccessibilityElement = true
@@ -182,6 +185,7 @@ final class EGOrbitFace: UIView {
         super.layoutSubviews()
         let width = min(bounds.width,bounds.height*1.65)
         render.frame = CGRect(x:(bounds.width-width)/2,y:0,width:width,height:bounds.height)
+        updateMotion()
     }
     override func accessibilityActivate() -> Bool { react(); return true }
     @objc private func changed(_ note:Notification) {
@@ -190,7 +194,12 @@ final class EGOrbitFace: UIView {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && !built { construct() }
+        visibilityCheck?.invalidate()
+        visibilityCheck = nil
+        if window != nil {
+            if !built { construct() }
+            visibilityCheck = Timer.scheduledTimer(withTimeInterval:0.6,repeats:true) { [weak self] _ in self?.updateMotion() }
+        }
         resting = UIApplication.shared.applicationState != .active
         updateMotion()
     }
@@ -271,31 +280,51 @@ final class EGOrbitFace: UIView {
     }
     private func updateMotion() {
         guard built else { return }
-        let active = window != nil && !resting && !EGOrbit.reduce
+        let visible = window.map { convert(bounds,to:$0).intersects($0.bounds) } ?? false
+        let active = visible && !resting && !EGOrbit.reduce
+        guard running != active else { return }
+        running = active
         render.isPlaying = active
         rig.removeAllActions()
         face.removeAllActions()
         ring.removeAllActions()
+        ring.childNodes.first?.removeAllActions()
         rig.position = SCNVector3Zero
+        rig.eulerAngles = SCNVector3Zero
         rig.scale = SCNVector3(1,1,1)
         face.eulerAngles = SCNVector3Zero
+        face.scale = SCNVector3(1,1,1)
         ring.eulerAngles = SCNVector3(0.43,0,0.28)
         guard active else { render.setNeedsDisplay(); return }
         func ease(_ action:SCNAction) -> SCNAction { action.timingMode = .easeInEaseOut; return action }
         let rise = ease(.moveBy(x:0,y:0.085,z:0,duration:1.85))
         rig.runAction(.repeatForever(.sequence([rise,rise.reversed()])))
+        let breathe = ease(.scale(to:1.027,duration:1.85))
+        face.runAction(.repeatForever(.sequence([breathe,ease(.scale(to:1,duration:1.85))])))
         let turn = ease(.rotateBy(x:0.07,y:0.19,z:-0.07,duration:2.4))
         face.runAction(.repeatForever(.sequence([turn,turn.reversed()])))
-        ring.runAction(.repeatForever(.rotate(by:CGFloat.pi*2,around:SCNVector3(0,1,0),duration:8)))
+        // The ring stays tilted while its satellite moves in the local ring plane.
+        if let moon = ring.childNodes.first {
+            moon.removeAllActions()
+            let revolution = SCNAction.customAction(duration:8) { node,elapsed in
+                let t = Float(elapsed) * Float.pi / 4
+                node.position = SCNVector3(1.43 * cos(t),0,1.43 * sin(t))
+            }
+            moon.runAction(.repeatForever(revolution))
+        }
     }
     @objc private func react() {
-        guard !EGOrbit.reduce else { return }
+        guard running == true, !EGOrbit.reduce else { return }
         rig.runAction(.sequence([.scale(to:0.93,duration:0.07),.scale(to:1.105,duration:0.19),.scale(to:1,duration:0.24)]),forKey:"react")
     }
     @available(iOS 13.4,*)
     @objc private func hover(_ gr:UIHoverGestureRecognizer) {
         let over = gr.state == .began || gr.state == .changed
         if over && !hovered { react() }
+        if running == true {
+            let x = over ? min(1,max(-1,gr.location(in:self).x / max(1,bounds.width) * 2 - 1)) : 0
+            rig.runAction(.rotateTo(x:0,y:x * 0.26,z:0,duration:0.18),forKey:"tilt")
+        }
         hovered = over
     }
 }
