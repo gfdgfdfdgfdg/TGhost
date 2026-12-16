@@ -89,6 +89,7 @@ extension EyeGramAccess {
 
 // Render only the decoration. The Telegram avatar, status controls and hit areas stay native.
 public final class EyeGramChaosView: UIView {
+    private let visits = VisitPanel()
     private var account = ""
     private var peer = ""
     private var shown = false
@@ -134,6 +135,7 @@ public final class EyeGramChaosView: UIView {
     }
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        visits.update(self,account,peer)
         restart()
     }
     @objc private func pauseHere() {
@@ -148,6 +150,7 @@ public final class EyeGramChaosView: UIView {
         guard self.account != account || self.peer != peer else { return }
         self.account = account
         self.peer = peer
+        visits.update(self,account,peer)
         played = false
         stopped = false
         restart()
@@ -776,5 +779,102 @@ fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
         cmd.present(surface)
         cmd.commit()
         alpha = CGFloat(max(0,min(1,min(t*6,(6.2-t)*4)))) * (reduced ? 0.62 : 1)
+    }
+}
+// A single profile instance may be laid out and polled many times.
+private final class VisitPanel: NSObject {
+    private let button = UIButton(type:.system)
+    private weak var screen: UIViewController?
+    private weak var detail: UIAlertController?
+    private var entries = [Int]()
+    private var account = "", peer = "", event = UUID().uuidString
+    private var sent = false, pending = false
+    private var nextRead: TimeInterval = 0
+    private var timer: Timer?
+    override init() {
+        super.init()
+        button.layer.cornerRadius = 16
+        button.backgroundColor = .secondarySystemBackground
+        button.titleLabel?.font = .systemFont(ofSize:14, weight:.medium)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.addTarget(self,action:#selector(showHistory),for:.touchUpInside)
+        NotificationCenter.default.addObserver(self,selector:#selector(clear),name:UIApplication.willResignActiveNotification,object:nil)
+    }
+    deinit { timer?.invalidate(); button.removeFromSuperview() }
+    @objc private func clear() {
+        entries.removeAll()
+        nextRead = 0
+        button.removeFromSuperview()
+        detail?.dismiss(animated:false)
+    }
+    func update(_ host:UIView, _ account:String, _ peer:String) {
+        if self.account != account || self.peer != peer {
+            clear()
+            self.account = account
+            self.peer = peer
+            event = UUID().uuidString
+            sent = false
+            pending = false
+        }
+        timer?.invalidate()
+        guard host.window != nil, !peer.isEmpty, account != peer else { clear(); return }
+        timer = Timer.scheduledTimer(withTimeInterval:0.75,repeats:true) { [weak self,weak host] _ in
+            guard let host = host else { return }
+            self?.poll(host)
+        }
+    }
+    private func poll(_ host:UIView) {
+        guard UIApplication.shared.applicationState == .active, EyeGramAccess.shared.isCurrent(account),
+              let window = host.window, let header = host.superview,
+              !header.isHidden, header.alpha > 0.1, header.convert(header.bounds,to:window).intersects(window.bounds)
+        else { clear(); return }
+        var node:UIResponder? = header
+        while let current = node, !(current is UIViewController) { node = current.next }
+        guard let vc = node as? UIViewController, vc.viewIfLoaded?.window === window else { clear(); return }
+        if let presented = vc.presentedViewController, presented !== detail { clear(); return }
+        screen = vc
+        let prefs = UserDefaults.standard
+        let role = prefs.string(forKey:"EyeGram.Admin." + account + ".role")
+        let admin = role == "admin"
+        if !admin {
+            if button.superview != nil || detail != nil { clear() }
+            guard role == "user", !sent, prefs.bool(forKey:"EyeGram.ShareVisits." + account) else { return }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !pending, now >= nextRead else { return }
+        nextRead = now + (admin ? 20 : 6)
+        pending = true
+        let ticket = event
+        EyeGramAccess.shared.activity(account,admin ? "history" : "visit",peer:peer,event:ticket) { [weak self,weak vc,weak host] result in
+            guard let self = self, self.event == ticket else { return }
+            self.pending = false
+            if !admin { self.sent = result?["ok"] as? Bool == true; return }
+            guard let vc = vc, host?.window != nil, UIApplication.shared.applicationState == .active,
+                  EyeGramAccess.shared.isCurrent(self.account),
+                  prefs.string(forKey:"EyeGram.Admin." + self.account + ".role") == "admin",
+                  let count = result?["views"] as? Int, let times = result?["entries"] as? [Int],
+                  count > 0 || !times.isEmpty else { self.clear(); self.nextRead = now+20; return }
+            self.entries = times
+            self.button.setTitle("Ваш профиль за 24 ч · " + String(count) + "   ›   Входы за 48 ч · " + String(times.count),for:.normal)
+            if self.button.superview == nil {
+                let b = self.button
+                vc.view.addSubview(b)
+                b.translatesAutoresizingMaskIntoConstraints = false
+                let guide = vc.view.safeAreaLayoutGuide
+                NSLayoutConstraint.activate([b.leadingAnchor.constraint(equalTo:guide.leadingAnchor,constant:16),
+                  b.trailingAnchor.constraint(equalTo:guide.trailingAnchor,constant:-16),
+                  b.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-8),b.heightAnchor.constraint(equalToConstant:44)])
+            }
+        }
+    }
+    @objc private func showHistory() {
+        guard let screen = screen, screen.presentedViewController == nil else { return }
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM  HH:mm:ss"
+        let lines = entries.map { f.string(from:Date(timeIntervalSince1970:Double($0))) }
+        let alert = UIAlertController(title:"Входы в EyeGram · 48 часов",message:lines.isEmpty ? "Нет данных" : lines.joined(separator:"\n"),preferredStyle:.alert)
+        alert.addAction(UIAlertAction(title:"Закрыть",style:.cancel))
+        detail = alert
+        screen.present(alert,animated:true)
     }
 }
