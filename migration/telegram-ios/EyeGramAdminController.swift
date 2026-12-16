@@ -695,9 +695,11 @@ public final class EyeGramAccess: NSObject {
     private weak var host: UIWindow?
     private let status = UILabel()
     private var validUntil: TimeInterval = 0
+    private var openEvent: String? = UUID().uuidString
     private var locked = false
     private override init() {
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(newVisitSession), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.willResignActiveNotification, object: nil)
     }
@@ -747,6 +749,7 @@ public final class EyeGramAccess: NSObject {
         cover?.isHidden = true
         cover = nil
         host = window
+        if id != (account ?? "") { newVisitSession() }
         id = account ?? ""
         lastActivity = nil
         defer { NotificationCenter.default.post(name: Notification.Name("EyeGram.BadgeChanged"), object: nil) }
@@ -852,6 +855,7 @@ public final class EyeGramAccess: NSObject {
             EyeGramFeaturePolicy.set(deleted: full && flags["ghost.deleted_messages"] as? Bool == true,
                                      appearance: full && flags["appearance.premium"] as? Bool == true)
             let role = user["role"] as? String ?? "user"
+            if full { self.reportOpen(role) }
             let elevated = full && (role == "admin" || role == "moderator")
             let roleKey = "EyeGram.Admin." + self.id
             let ownerKey = "EyeGram.OwnerMenu." + self.id
@@ -1009,6 +1013,9 @@ private struct EyeGramStudio: SwiftUI.View {
                     Text(identity).font(.footnote)
                     Text("Сегодня в EyeGram • " + String(minutes) + " мин").font(.footnote)
                 }
+                if UserDefaults.standard.string(forKey:"EyeGram.Admin." + account + ".role") == "user" {
+                    ActivityPreference(account:account)
+                }
                 ChaosSettings(account:account)
                 Section(header: Text("Оформление профиля")) {
                     ForEach(0..<4, id: \.self) { i in
@@ -1107,5 +1114,48 @@ extension EyeGramAdminViewController {
         let a = UIAlertController(title: "EyeGram", message: text, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "OK", style: .default))
         present(a, animated: true)
+    }
+}
+
+// Keep one event ID through retries. No history is persisted on the phone.
+extension EyeGramAccess {
+    fileprivate func activity(_ account: String, _ action: String, peer: String = "", event: String = UUID().uuidString,
+                              completion: @escaping ([String:Any]?) -> Void = { _ in }) {
+        guard isCurrent(account), !locked, validUntil > ProcessInfo.processInfo.systemUptime,
+              let token = EyeGramInstallation.read("EyeGram.Installation." + account, create: false)?.token else { completion(nil); return }
+        let epoch = generation
+        let body = ["action":action,"event":event,"subject":Self.badgeKey(account),"key":Self.badgeKey(peer)]
+        EyeGramAdminAPI.access.request("api/v2/activity",method:"POST",body:body,bearer:token) { [weak self] result in
+            guard let self = self, self.generation == epoch, self.isCurrent(account), !self.locked,
+                  case let .success(data) = result else { completion(nil); return }
+            completion(data)
+        }
+    }
+    @objc fileprivate func newVisitSession() { openEvent = UUID().uuidString }
+    fileprivate func reportOpen(_ role:String) {
+        guard role == "user", UIApplication.shared.applicationState == .active else { return }
+        let prefs = UserDefaults.standard
+        if prefs.bool(forKey:"EyeGram.Erase." + id) {
+            let key = "EyeGram.Erase." + id
+            activity(id,"erase") { if $0?["ok"] as? Bool == true { prefs.removeObject(forKey:key) } }
+        } else if prefs.bool(forKey:"EyeGram.ShareVisits." + id), let event = openEvent {
+            activity(id,"open",event:event) { [weak self] data in
+                if data?["ok"] as? Bool == true && self?.openEvent == event { self?.openEvent = nil }
+            }
+        }
+    }
+}
+private struct ActivityPreference: SwiftUI.View {
+    let account: String
+    @State private var enabled = false
+    var body: some SwiftUI.View {
+        Section(header: Text("История активности"),footer: Text("Администраторы EyeGram увидят время входов за 48 часов и число открытий своего профиля за сутки. Передаются хеши ID. Отключение отправит запрос на удаление истории.")) {
+            Toggle("Делиться активностью",isOn:Binding(get:{ self.enabled },set:{ value in
+                self.enabled = value
+                UserDefaults.standard.set(value,forKey:"EyeGram.ShareVisits." + self.account)
+                if !value { UserDefaults.standard.set(true,forKey:"EyeGram.Erase." + self.account) }
+                EyeGramAccess.shared.reportOpen("user")
+            }))
+        }.onAppear { self.enabled = UserDefaults.standard.bool(forKey:"EyeGram.ShareVisits." + self.account) }
     }
 }
