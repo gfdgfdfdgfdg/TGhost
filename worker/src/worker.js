@@ -1072,6 +1072,7 @@ async function activitySchema(db) {
       event TEXT NOT NULL, subject TEXT NOT NULL, target INTEGER NOT NULL,
       stamp INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY(actor,event))`),
     db.prepare('CREATE INDEX IF NOT EXISTS eg_visits_lookup ON eg_visits(subject,target,stamp)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS eg_visits_target ON eg_visits(target,stamp)'),
     db.prepare('CREATE INDEX IF NOT EXISTS eg_visits_expiry ON eg_visits(stamp)')
   ]);
 }
@@ -1089,15 +1090,22 @@ async function activity(request,env) {
   const policy=await policyForUser(env,u);
   if(policy.blocked || !policy.features['app.access']) return deny();
   const {action,event,subject,key}=await readJson(request);
+  if(action==='visitors'){
+    if(u.role!=='admin') return deny();
+    await activitySchema(db);
+    const rows=await db.prepare(`SELECT v.stamp,p.id,p.display_name,p.username
+      FROM eg_visits v JOIN users p ON p.id=v.actor
+      WHERE v.target=? AND v.stamp>unixepoch()-86400 AND v.actor<>?
+      AND p.role='user' AND p.linked_to IS NULL ORDER BY v.stamp DESC,v.rowid DESC`).bind(u.id,u.id).all();
+    return json({visitors:rows.results});
+  }
   if(action==='history'){
     if(u.role!=='admin'||!validBadgeKey(key)) return deny();
     await activitySchema(db);
-    const rows=await db.prepare(`SELECT v.stamp,v.target FROM eg_visits v JOIN users p ON p.id=v.actor
+    const rows=await db.prepare(`SELECT v.stamp FROM eg_visits v JOIN users p ON p.id=v.actor
       WHERE v.subject=? AND p.role='user' AND p.linked_to IS NULL AND v.actor<>?
-      AND ((v.target=0 AND v.stamp>unixepoch()-172800) OR (v.target=? AND v.stamp>unixepoch()-86400))
-      ORDER BY v.stamp DESC`).bind(key,u.id,u.id).all();
-    const entries=rows.results.filter(r=>r.target===0).map(r=>r.stamp);
-    return json({entries,views:rows.results.length-entries.length});
+      AND v.target=0 AND v.stamp>unixepoch()-172800 ORDER BY v.stamp DESC`).bind(key,u.id).all();
+    return json({entries:rows.results.map(r=>r.stamp)});
   }
   if(u.role!=='user') return deny();
   if(action==='erase'){
