@@ -342,7 +342,9 @@ private struct EGOrbitPress:ButtonStyle {
     func makeBody(configuration:Configuration) -> some SwiftUI.View {
         configuration.label.scaleEffect(configuration.isPressed && !reduced ? 0.965 : 1)
             .opacity(configuration.isPressed ? 0.8 : 1)
-            .animation(reduced ? nil : .spring(response:0.28,dampingFraction:0.76))
+            .transaction { transaction in
+                transaction.animation = reduced ? nil : .spring(response:0.28,dampingFraction:0.76)
+            }
     }
 }
 private struct EGOrbitIdentity:SwiftUI.View {
