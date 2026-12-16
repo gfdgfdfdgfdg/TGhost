@@ -2,7 +2,7 @@ name: EyeGram 122 Orbit
 on:
   workflow_dispatch:
   push:
-    branches: [eyegram/ipa-122-orbit]
+    branches: [eyegram/ipa-122-orbit-fix]
     paths: ['migration/telegram-ios/**', '.github/workflows/eyegram-ipa.yml']
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
           func eyeGramRefreshMenu() {}
           enum EyeGramFeaturePolicy { static func set(deleted: Bool, appearance: Bool) {} }
           SWIFT
-          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck migration/telegram-ios/EyeGramProfileMarks.swift "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
+          xcrun --sdk iphoneos swiftc -warnings-as-errors -swift-version 5 -target arm64-apple-ios13.0 -typecheck migration/telegram-ios/EyeGramProfileMarks.swift "$RUNNER_TEMP/Interfaces.swift" "$RUNNER_TEMP/Controller.swift"
       - name: Fetch pinned Ghostgram source
         uses: actions/checkout@v4
         with:
