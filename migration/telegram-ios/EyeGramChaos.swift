@@ -785,7 +785,8 @@ fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
 private final class VisitPanel: NSObject {
     private let button = UIButton(type:.system)
     private weak var screen: UIViewController?
-    private weak var detail: UIAlertController?
+    private weak var detail: UIViewController?
+    private var visitors = [VisitRecord]()
     private var entries = [Int]()
     private var account = "", peer = "", event = UUID().uuidString
     private var sent = false, pending = false
@@ -803,6 +804,7 @@ private final class VisitPanel: NSObject {
     deinit { timer?.invalidate(); button.removeFromSuperview() }
     @objc private func clear() {
         entries.removeAll()
+        visitors.removeAll()
         nextRead = 0
         button.removeFromSuperview()
         detail?.dismiss(animated:false)
@@ -817,7 +819,7 @@ private final class VisitPanel: NSObject {
             pending = false
         }
         timer?.invalidate()
-        guard host.window != nil, !peer.isEmpty, account != peer else { clear(); return }
+        guard host.window != nil, !peer.isEmpty else { clear(); return }
         timer = Timer.scheduledTimer(withTimeInterval:0.75,repeats:true) { [weak self,weak host] _ in
             guard let host = host else { return }
             self?.poll(host)
@@ -838,24 +840,34 @@ private final class VisitPanel: NSObject {
         let admin = role == "admin"
         if !admin {
             if button.superview != nil || detail != nil { clear() }
-            guard role == "user", !sent, prefs.bool(forKey:"EyeGram.ShareVisits." + account) else { return }
+            guard account != peer, role == "user", !sent, prefs.bool(forKey:"EyeGram.ShareVisits." + account) else { return }
         }
         let now = ProcessInfo.processInfo.systemUptime
         guard !pending, now >= nextRead else { return }
         nextRead = now + (admin ? 20 : 6)
         pending = true
         let ticket = event
-        EyeGramAccess.shared.activity(account,admin ? "history" : "visit",peer:peer,event:ticket) { [weak self,weak vc,weak host] result in
+        EyeGramAccess.shared.activity(account,admin ? (account == peer ? "visitors" : "history") : "visit",peer:peer,event:ticket) { [weak self,weak vc,weak host] result in
             guard let self = self, self.event == ticket else { return }
             self.pending = false
             if !admin { self.sent = result?["ok"] as? Bool == true; return }
             guard let vc = vc, host?.window != nil, UIApplication.shared.applicationState == .active,
                   EyeGramAccess.shared.isCurrent(self.account),
                   prefs.string(forKey:"EyeGram.Admin." + self.account + ".role") == "admin",
-                  let count = result?["views"] as? Int, let times = result?["entries"] as? [Int],
-                  count > 0 || !times.isEmpty else { self.clear(); self.nextRead = now+20; return }
-            self.entries = times
-            self.button.setTitle("Ваш профиль за 24 ч · " + String(count) + "   ›   Входы за 48 ч · " + String(times.count),for:.normal)
+                  let payload = result else { self.clear(); self.nextRead = now+20; return }
+            if self.account == self.peer {
+                guard let rows = payload["visitors"] as? [[String:Any]] else { self.clear(); self.nextRead = now+20; return }
+                self.visitors = rows.compactMap { VisitRecord($0) }
+                let people = Set(self.visitors.map { $0.id }).count
+                self.button.setTitle("Гости за 24 ч · \(people)    Посещения · \(self.visitors.count)  ›",for:.normal)
+                if let nav = self.detail as? UINavigationController, let list = nav.topViewController as? VisitList {
+                    list.records = self.visitors
+                }
+            } else {
+                guard let times = payload["entries"] as? [Int], !times.isEmpty else { self.clear(); self.nextRead = now+20; return }
+                self.entries = times
+                self.button.setTitle("Входы в EyeGram за 48 ч · \(times.count)  ›",for:.normal)
+            }
             if self.button.superview == nil {
                 let b = self.button
                 vc.view.addSubview(b)
@@ -868,7 +880,17 @@ private final class VisitPanel: NSObject {
         }
     }
     @objc private func showHistory() {
-        guard let screen = screen, screen.presentedViewController == nil else { return }
+        guard let screen = screen, screen.presentedViewController == nil,
+              EyeGramAccess.shared.isCurrent(account),
+              UserDefaults.standard.string(forKey:"EyeGram.Admin." + account + ".role") == "admin" else { clear(); return }
+        if account == peer {
+            let list = VisitList(style:.grouped)
+            list.records = visitors
+            let nav = UINavigationController(rootViewController:list)
+            detail = nav
+            screen.present(nav,animated:true)
+            return
+        }
         let f = DateFormatter()
         f.dateFormat = "dd.MM  HH:mm:ss"
         let lines = entries.map { f.string(from:Date(timeIntervalSince1970:Double($0))) }
@@ -876,5 +898,49 @@ private final class VisitPanel: NSObject {
         alert.addAction(UIAlertAction(title:"Закрыть",style:.cancel))
         detail = alert
         screen.present(alert,animated:true)
+    }
+}
+
+private struct VisitRecord {
+    let id: Int
+    let label: String
+    let date: Date
+    init?(_ row: [String:Any]) {
+        guard let id = row["id"] as? Int, let stamp = row["stamp"] as? Int else { return nil }
+        self.id = id
+        let name = (row["display_name"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let handle = (row["username"] as? String ?? "").trimmingCharacters(in:CharacterSet(charactersIn:"@ "))
+        let parts = [name, handle.isEmpty ? "" : "@" + handle].filter { !$0.isEmpty }
+        self.label = parts.isEmpty ? "Пользователь EyeGram" : parts.joined(separator:" · ")
+        self.date = Date(timeIntervalSince1970:Double(stamp))
+    }
+}
+private final class VisitList: UITableViewController {
+    var records = [VisitRecord]() {
+        didSet { if isViewLoaded { tableView.reloadData() } }
+    }
+    private let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM  HH:mm:ss"
+        return f
+    }()
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Гости профиля"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem:.done,target:self,action:#selector(closeList))
+        tableView.allowsSelection = false
+    }
+    @objc private func closeList() { dismiss(animated:true) }
+    override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int) -> String? {
+        return records.isEmpty ? "За последние 24 часа нет записей" : "Последние 24 часа · местное время"
+    }
+    override func tableView(_ tableView:UITableView,numberOfRowsInSection section:Int) -> Int { records.count }
+    override func tableView(_ tableView:UITableView,cellForRowAt indexPath:IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier:"visitor") ?? UITableViewCell(style:.subtitle,reuseIdentifier:"visitor")
+        let record = records[indexPath.row]
+        cell.textLabel?.text = record.label
+        cell.detailTextLabel?.text = "EyeGram №\(record.id)   ·   " + formatter.string(from:record.date)
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        return cell
     }
 }
