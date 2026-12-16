@@ -782,6 +782,7 @@ fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
     }
 }
 // A single profile instance may be laid out and polled many times.
+@MainActor
 private final class VisitPanel: NSObject {
     private let button = UIButton(type:.system)
     private weak var screen: UIViewController?
@@ -822,7 +823,10 @@ private final class VisitPanel: NSObject {
         guard host.window != nil, !peer.isEmpty else { clear(); return }
         timer = Timer.scheduledTimer(withTimeInterval:0.75,repeats:true) { [weak self,weak host] _ in
             guard let host = host else { return }
-            self?.poll(host)
+            DispatchQueue.main.async { [weak self,weak host] in
+                guard let host = host else { return }
+                self?.poll(host)
+            }
         }
     }
     private func poll(_ host:UIView) {
