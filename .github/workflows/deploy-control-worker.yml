@@ -1,4 +1,4 @@
-name: Verify EyeGram 120 production
+name: Deploy EyeGram CHAOS presets 121
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release EyeGram 120 gifts and live profiles'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Deploy EyeGram CHAOS presets 121'
     concurrency: eyegram-production
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -58,6 +58,23 @@ jobs:
           npx wrangler d1 time-travel info eyegram-control
           npx wrangler d1 execute eyegram-control --remote --command="SELECT COUNT(*) AS accounts FROM users; SELECT COUNT(*) AS overrides FROM user_feature_overrides;"
 
+      - name: Verify presets and deploy compatible Worker
+        working-directory: worker
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import fs from 'node:fs'
+          import assert from 'node:assert/strict'
+          const source=fs.readFileSync('src/chaos.js','utf8')
+          const valid=Function(source.slice(source.indexOf('const effects'),source.indexOf('const deactivate'))+';return valid')()
+          const config={lines:['EYEGRAM'],font:'bold',size:18,colors:['#ffffff','#000000','#ff0000'],speed:100,duration:12,sequence:['zoom'],shake:50,fracture:50,blur:50,visions:50,rgb:50,chromatic:50,particles:50,zoom:50}
+          for(const preset of ['wings','ice','inferno','singularity','rift','echo','spectrum']) assert.ok(valid({...config,preset}))
+          assert.ok(!valid({...config,preset:'unknown'}))
+          assert.ok(!valid({...config,preset:'singularity',lines:['<html>']}))
+          JS
+          curl -fsS "https://eyegram-control.fun-pay-traikmen.workers.dev/health?check=$RANDOM" | jq -e '.ok and .gifts_revision == 120 and .admin_revision == 119 and ((.chaos_revision // 120) <= 121)'
+          npx wrangler deploy --keep-vars
+
       - name: Verify deployment
         working-directory: worker
         shell: bash
@@ -66,10 +83,10 @@ jobs:
           BASE=https://eyegram-control.fun-pay-traikmen.workers.dev
           curl -fsS "$BASE/health?revision=$RANDOM" | jq '{admin_revision,gifts_revision,policy_protocol}'
           for i in {1..12}; do
-            if curl -fsS --max-time 10 "$BASE/health?check=$RANDOM" | jq -e '.ok and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'; then break; fi
+            if curl -fsS --max-time 10 "$BASE/health?check=$RANDOM" | jq -e '.ok and .chaos_revision == 121 and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'; then break; fi
             sleep 5
           done
-          curl -fsS "$BASE/health?check=$RANDOM" | jq -e '.policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'
+          curl -fsS "$BASE/health?check=$RANDOM" | jq -e '.chaos_revision == 121 and .policy_protocol == 2 and .admin_revision == 119 and .gifts_revision == 120'
           code=$(curl -sS -o "$RUNNER_TEMP/check.json" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-EyeGram-Client: eyegram-ios-120' -d '{}' "$BASE/api/v2/installations")
           echo "registration HTTP $code"; jq -r .error "$RUNNER_TEMP/check.json"
           test "$code" = 400
