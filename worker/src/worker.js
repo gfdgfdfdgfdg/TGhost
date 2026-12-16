@@ -3,9 +3,14 @@ const encoder = new TextEncoder();
 const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appearance.premium','eyegram.premium','badge.developer','badge.early','badge.admin','badge.moderator','badge.support']);
 const badgeKeys = [...supportedFeatures].filter(k=>k.startsWith('badge.'));
 
+let nextExpiry = 0;
 export default {
   async scheduled(_event,env) { await pruneActivity(env.DB); },
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    if(ctx?.waitUntil && Date.now() >= nextExpiry && env.DB) {
+      nextExpiry = Date.now()+300000;
+      ctx.waitUntil(pruneActivity(env.DB).catch(()=>{ nextExpiry=Date.now()+30000; }));
+    }
     try {
       return await route(request, env);
     } catch (error) {
