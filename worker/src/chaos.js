@@ -8,7 +8,7 @@ const within = (n,min,max) => Number.isSafeInteger(n) && n>=min && n<=max;
 const textLine = s => typeof s==='string' && s.trim().length && s.length<=48 &&
   !/[<>\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(s);
 function valid(c) {
-  return exact(c,fields) && ['rift','echo','spectrum'].includes(c.preset)
+  return exact(c,fields) && ['wings','ice','inferno','singularity','rift','echo','spectrum'].includes(c.preset)
     && ['bold','mono','serif','rounded'].includes(c.font) && within(c.size,12,24)
     && Array.isArray(c.lines) && within(c.lines.length,1,3) && c.lines.every(textLine)
     && Array.isArray(c.colors) && c.colors.length===3 &&
