@@ -395,7 +395,12 @@ test('owner menu follows authenticated installation link, never a reported numbe
 
 test('iOS credential storage and owner fallback source invariants',()=>{
   const swift=['EyeGramAdminController.swift','EyeGramGifts.swift'].map(name=>readFileSync(new URL('../../migration/telegram-ios/'+name,import.meta.url),'utf8')).join('\n');
-  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,5);
+  assert.equal(swift.match(/EyeGramInstallation\.read\(/g)?.length,6);
+  // The sixth caller is activity. It may read the current key but never enroll a device.
+  const activity = swift.slice(swift.indexOf('fileprivate func activity('),swift.indexOf('@objc fileprivate func newVisitSession'));
+  assert.match(activity,/guard isCurrent\(account\), !locked/);
+  assert.match(activity,/EyeGramInstallation\.read\("EyeGram\.Installation\." \+ account, create: false\)\?\.token/);
+  assert.doesNotMatch(activity,/create: true/);
   assert.doesNotMatch(swift,/defaults\.set\(token,|UserDefaults\.standard\.set\(token,/);
   assert.match(swift,/kSecAttrAccessibleWhenUnlockedThisDeviceOnly/);
   assert.match(swift,/SecItemAdd[^]*?\(status, value\) = lookup\(\)[^]*?guard value == candidate[^]*?removeObject\(forKey: oldKey\)/);
