@@ -105,8 +105,12 @@ final class EGOrbitSky: UIView {
     }
     private func recolor() {
         let dark = traitCollection.userInterfaceStyle == .dark
-        sky.colors = (dark ? [0x080D1C,0x151C37,0x080E18] : [0xEBF4FF,0xF5F5FD,0xDDECFB]).map { n in
-            UIColor(red:CGFloat(n >> 16)/255,green:CGFloat((n >> 8) & 255)/255,blue:CGFloat(n & 255)/255,alpha:1).cgColor
+        let stops: [Int] = dark ? [0x080D1C,0x151C37,0x080E18] : [0xEBF4FF,0xF5F5FD,0xDDECFB]
+        sky.colors = stops.map { (n:Int) -> CGColor in
+            let red = CGFloat(n >> 16) / 255.0
+            let green = CGFloat((n >> 8) & 255) / 255.0
+            let blue = CGFloat(n & 255) / 255.0
+            return UIColor(red:red,green:green,blue:blue,alpha:1).cgColor
         }
         for (index,color) in [UIColor.systemBlue,.systemPurple].enumerated() {
             lights[index].colors = [color.withAlphaComponent(dark ? 0.29 : 0.13).cgColor,color.withAlphaComponent(0).cgColor]
