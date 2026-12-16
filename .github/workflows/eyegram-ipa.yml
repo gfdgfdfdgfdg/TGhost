@@ -27,7 +27,7 @@ jobs:
           npm test
       - name: Check native policy and admin controller types before heavy dependencies
         run: |
-          python3 -m py_compile migration/telegram-ios/build_candidate.py
+          python3 -m py_compile migration/telegram-ios/build_candidate.py migration/telegram-ios/orbit_ui.py
           python3 - <<'PY'
           from pathlib import Path
           import os
