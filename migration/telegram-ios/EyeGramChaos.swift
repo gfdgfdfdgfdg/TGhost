@@ -802,7 +802,12 @@ private final class VisitPanel: NSObject {
         button.addTarget(self,action:#selector(showHistory),for:.touchUpInside)
         NotificationCenter.default.addObserver(self,selector:#selector(clear),name:UIApplication.willResignActiveNotification,object:nil)
     }
-    deinit { timer?.invalidate(); button.removeFromSuperview() }
+    deinit {
+        timer?.invalidate()
+        DispatchQueue.main.async { [button] in
+            button.removeFromSuperview()
+        }
+    }
     @objc private func clear() {
         entries.removeAll()
         visitors.removeAll()
