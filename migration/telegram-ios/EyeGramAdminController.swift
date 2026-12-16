@@ -22,7 +22,38 @@ private enum EyeGramInstallation {
         let defaults = UserDefaults.standard
         let oldKey = key + ".token"
         let old = defaults.string(forKey: oldKey)
-        let saved = defaults.string(forKey: key)
+        var saved = defaults.string(forKey: key)
+        // UserDefaults is wiped on uninstall. Recover the exact account's most
+        // recent installation from this app's non-syncing Keychain before enrolling.
+        if saved == nil && old == nil {
+            let prefix = key + "."
+            let search: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "EyeGram.Installation.v1",
+                kSecAttrSynchronizable as String: false,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitAll
+            ]
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(search as CFDictionary, &result)
+            if status == errSecSuccess {
+                guard let rows = result as? [[String: Any]] else { return nil }
+                var newest = Date.distantPast
+                for row in rows {
+                    guard let account = row[kSecAttrAccount as String] as? String,
+                          account.hasPrefix(prefix) else { continue }
+                    let candidate = String(account.dropFirst(prefix.count))
+                    guard UUID(uuidString: candidate) != nil,
+                          let date = row[kSecAttrCreationDate as String] as? Date else { return nil }
+                    if date > newest {
+                        newest = date
+                        saved = candidate
+                    }
+                }
+            } else if status != errSecItemNotFound {
+                return nil
+            }
+        }
         guard saved != nil || (create && old == nil) else { return nil }
         let id = saved ?? UUID().uuidString
         guard UUID(uuidString: id) != nil else { return nil }
@@ -55,7 +86,7 @@ private enum EyeGramInstallation {
             guard value == candidate else { return nil }
         }
         guard status == errSecSuccess, let token = value, valid(token), old == nil || old == token else { return nil }
-        if saved == nil { defaults.set(id, forKey: key) }
+        if defaults.string(forKey: key) == nil { defaults.set(id, forKey: key) }
         if old != nil { defaults.removeObject(forKey: oldKey) }
         return (id, token)
     }
