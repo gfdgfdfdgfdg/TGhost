@@ -25,7 +25,7 @@ async function route(request, env) {
   }
   if(request.method==='POST' && path==='/api/v2/gifts')return giftAction(request,env);
   if (request.method === 'POST' && path === '/api/v2/badges/read') return readBadge(request,env);
-  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, gifts_revision:120, policy_protocol: 2 });
+  if (request.method === 'GET' && path === '/health') return json({ ok: true, service: 'eyegram-control', admin_revision:119, chaos_revision:121, gifts_revision:120, policy_protocol: 2 });
   if (request.method === 'POST' && path === '/api/v2/installations') return enrollInstallation(request, env);
   if (request.method === 'POST' && path === '/api/v2/heartbeat') return installationHeartbeat(request, env);
   if (request.method === 'GET' && path === '/admin') return html(adminPage());
