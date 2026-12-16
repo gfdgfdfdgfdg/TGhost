@@ -4,6 +4,7 @@ const supportedFeatures = new Set(['app.access', 'ghost.deleted_messages', 'appe
 const badgeKeys = [...supportedFeatures].filter(k=>k.startsWith('badge.'));
 
 export default {
+  async scheduled(_event,env) { await pruneActivity(env.DB); },
   async fetch(request, env) {
     try {
       return await route(request, env);
@@ -19,6 +20,10 @@ async function route(request, env) {
   const path = url.pathname;
   const origin = request.headers.get('Origin');
   if (request.method !== 'GET' && origin && origin !== url.origin) return json({error:'invalid_origin'},403);
+  if(path==='/api/v2/activity' && request.method==='POST'){
+    await ensureRuntimeSchema(env);
+    return activity(request,env);
+  }
   if(path==='/api/v2/chaos/read'||path==='/api/v2/chaos/editor'){
     await ensureRuntimeSchema(env);
     return chaosRequest(request,env,null,{json,sha256,bearer,policyForUser,ownsPanel,auditStatement});
@@ -1052,4 +1057,66 @@ async function giftAction(request,env){
   if(['offerSwap','acceptSwap','decline','offers'].includes(action))return swap(env,user,policy,body);
   if(body.section==='identity')return society(env.DB,user,body);
   return trade(env,user,policy,owner,body,action);
+}
+
+// Activity is separate from the access heartbeat and audit log.
+async function activitySchema(db) {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS eg_visits(
+      actor INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      event TEXT NOT NULL, subject TEXT NOT NULL, target INTEGER NOT NULL,
+      stamp INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY(actor,event))`),
+    db.prepare('CREATE INDEX IF NOT EXISTS eg_visits_lookup ON eg_visits(subject,target,stamp)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS eg_visits_expiry ON eg_visits(stamp)')
+  ]);
+}
+async function pruneActivity(db) {
+  await activitySchema(db);
+  await db.prepare('DELETE FROM eg_visits WHERE stamp<=unixepoch()-172800').run();
+}
+async function activity(request,env) {
+  const token=bearer(request);
+  if(!/^[a-f0-9]{64}$/i.test(token||'')) return json({error:'unauthorized'},401);
+  const db=env.DB;
+  const u=await db.prepare('SELECT u.* FROM installations i JOIN users u ON u.id=i.user_id WHERE i.token_hash=?').bind(await sha256(token)).first();
+  const deny=()=>json({error:'forbidden'},403);
+  if(!u || u.linked_to || effectiveStatus(u)!=='active') return deny();
+  const policy=await policyForUser(env,u);
+  if(policy.blocked || !policy.features['app.access']) return deny();
+  const {action,event,subject,key}=await readJson(request);
+  if(action==='history'){
+    if(u.role!=='admin'||!validBadgeKey(key)) return deny();
+    await activitySchema(db);
+    const rows=await db.prepare(`SELECT v.stamp,v.target FROM eg_visits v JOIN users p ON p.id=v.actor
+      WHERE v.subject=? AND p.role='user' AND p.linked_to IS NULL AND v.actor<>?
+      AND ((v.target=0 AND v.stamp>unixepoch()-172800) OR (v.target=? AND v.stamp>unixepoch()-86400))
+      ORDER BY v.stamp DESC`).bind(key,u.id,u.id).all();
+    const entries=rows.results.filter(r=>r.target===0).map(r=>r.stamp);
+    return json({entries,views:rows.results.length-entries.length});
+  }
+  if(u.role!=='user') return deny();
+  if(action==='erase'){
+    await activitySchema(db);
+    await db.prepare('DELETE FROM eg_visits WHERE actor=?').bind(u.id).run();
+    return json({ok:true});
+  }
+  if(!['open','visit'].includes(action)||!validBadgeKey(subject)||typeof event!=='string'||
+     !/^[0-9a-f-]{36}$/i.test(event)) return json({error:'invalid_event'},400);
+  const tid=u.telegram_id||u.reported_telegram_id;
+  if(tid && await sha256('EyeGram.profile.v1:'+tid)!==subject) return deny();
+  if(!tid && !await db.prepare('SELECT 1 FROM installations i JOIN profile_marks m ON m.device=i.id WHERE i.user_id=? AND m.profile_key=?').bind(u.id,subject).first()) return deny();
+  let target=0;
+  if(action==='visit'){
+    if(!validBadgeKey(key)||key===subject) return deny();
+    const admin=await db.prepare(`SELECT u.* FROM users u WHERE u.role='admin' AND u.status='active' AND u.linked_to IS NULL
+      AND u.id IN (SELECT i.user_id FROM installations i JOIN profile_marks m ON m.device=i.id WHERE m.profile_key=?
+        UNION SELECT user_id FROM profile_chaos WHERE profile_key=?) LIMIT 1`).bind(key,key).first();
+    if(!admin || (await policyForUser(env,admin)).blocked) return json({ok:true});
+    target=admin.id;
+  }
+  await activitySchema(db);
+  await db.prepare(`INSERT OR IGNORE INTO eg_visits(actor,event,subject,target)
+    SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM eg_visits WHERE actor=? AND stamp>unixepoch()-60)<60`)
+    .bind(u.id,event,subject,target,u.id).run();
+  return json({ok:true});
 }
