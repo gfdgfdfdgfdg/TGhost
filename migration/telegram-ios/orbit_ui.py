@@ -7,20 +7,24 @@ from pathlib import Path
 
 EDITS = {
     "EyeGramAdminController.swift": [
+        ["                    Text(\"Чтобы закрепить подарок, откройте «Мой профиль» и нажмите на значок рядом с аватаром.\").font(.footnote)","                    HStack(alignment:.top,spacing:12) {\n                        Image(systemName:\"gift\").foregroundColor(Color(EGOrbit.accent))\n                        Text(\"Чтобы закрепить подарок, нажмите на значок у аватара в разделе «Мой профиль».\").font(.subheadline)\n                    }.padding(.vertical,4)",1],
+        ["lineWidth: 4).frame(width: 28, height: 28).padding(6)","lineWidth: 2.5).frame(width: 22, height: 22).padding(6)",1],
+        [".navigationBarItems(trailing: Button(\"Готово\") { presentation.wrappedValue.dismiss() })",".navigationBarItems(trailing: Button(action:{ presentation.wrappedValue.dismiss() }) {\n                Image(systemName:\"checkmark\").font(.headline).frame(minWidth:36,minHeight:36)\n            }.accessibilityLabel(Text(\"Готово\")))",1],
+        ["Text(premium ? \"Для цветной темы отключите «Скрыть бейдж и оформление».\" : \"Доступ к темам выдаёт администратор EyeGram.\").font(.footnote)","if hidden || !premium {\n                        Text(premium ? \"Для выбора темы включите видимость оформления.\" : \"Доступ к темам выдаёт администратор EyeGram.\").font(.footnote).foregroundColor(Color(EGOrbit.muted))\n                    }",1],
         ["        overrideUserInterfaceStyle = .dark\n        view.tintColor = .systemPurple\n        navigationController?.navigationBar.tintColor = .systemPurple\n        view.backgroundColor = .black","        EGOrbit.styleTable(self)\n        search.searchBar.searchTextField.font = .preferredFont(forTextStyle:.body)",1],
         ["        if chaosOwner && user[","        EGOrbit.styleTable(self)\n        if chaosOwner && user[",1],
         ["        tableView.tableHeaderView = overview","        EGOrbit.button(overview)\n        tableView.tableHeaderView = overview",1],
         ["        cell.backgroundColor = UIColor(white: 0.09, alpha: 1)","        EGOrbit.cell(cell)",1],
         ["        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)","        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)\n        EGOrbit.cell(cell)",1],
         ["            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)","            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)\n            EGOrbit.cell(cell)",2],
-        ["toggle.onTintColor = .systemPurple","toggle.onTintColor = .systemIndigo\n        toggle.accessibilityLabel = feature.1",1],
+        ["toggle.onTintColor = .systemPurple","toggle.onTintColor = EGOrbit.primary\n        toggle.accessibilityLabel = feature.1",1],
         ["        root.view.backgroundColor = .black\n        status.textColor = .white","        root.view.backgroundColor = .systemBackground\n        status.textColor = .label\n        status.adjustsFontForContentSizeCategory = true",1],
         ["        button.tintColor = .systemPurple","        button.tintColor = EGOrbit.accent",1],
         ["        root.view.addSubview(stack)","        root.view.addSubview(stack)\n        EGOrbit.splash(root,stack:stack,button:button)",1],
         ["    @State private var style = \"plain\"","    @State private var appearance = EGOrbit.mode\n    @State private var style = \"plain\"",1],
         ["                Section(header: Text(\"Мой профиль Telegram\")) {","                Section {\n                    EGOrbitIdentity(appearance:Binding(get:{ self.appearance },set:{ value in\n                        self.appearance = value\n                        UserDefaults.standard.set(value,forKey:EGOrbit.preference)\n                    }),premium:premium,identity:identity,minutes:minutes)\n                    .listRowInsets(EdgeInsets(top:0,leading:0,bottom:0,trailing:0))\n                    .listRowBackground(Color.clear)\n                }\n                Section(header: Text(\"Мой профиль Telegram\")) {",1],
         ["                    Text(premium ? \"EyeGram Premium активен\" : \"Стандартный доступ\")\n                    Text(identity).font(.footnote)\n                    Text(\"Сегодня в EyeGram • \" + String(minutes) + \" мин\").font(.footnote)\n","",1],
-        ["}.listStyle(GroupedListStyle()).navigationBarTitle(\"Оформление EyeGram\"","}.listStyle(GroupedListStyle()).orbitList().navigationBarTitle(\"Оформление EyeGram\"",1],
+        ["}.listStyle(GroupedListStyle()).navigationBarTitle(\"Оформление EyeGram\"","}.orbitList().navigationBarTitle(\"Оформление EyeGram\"",1],
         ["        }.navigationViewStyle(StackNavigationViewStyle())","        }.navigationViewStyle(StackNavigationViewStyle())\n        .preferredColorScheme(appearance == 1 ? .light : (appearance == 2 ? .dark : nil))",1],
     ],
     "Items/GGHeaderItem.swift": [
@@ -32,10 +36,10 @@ EDITS = {
         ["        self.layer.animateAlpha","        guard !EGOrbit.reduce else { return }\n        self.layer.animateAlpha",2],
     ],
     "Style/GGMenuIcons.swift": [
-        ["0xE3E3E8","0xA8D9FF",1],
-        ["0xB6B6BD","0x235DB9",1],
-        ["0x5B5B66","0x2887F8",1],
-        ["0x1F1F24","0x6535D9",1],
+        ["0xE3E3E8","0x8CB5FF",1],
+        ["0xB6B6BD","0x245AD6",1],
+        ["0x5B5B66","0x3169DF",1],
+        ["0x1F1F24","0x1944A2",1],
         ["    if let image = UIImage(bundleImageName: ggSettingsTileName) {","    if let image = UIImage(systemName:\"eye.fill\")?.withTintColor(.white, renderingMode:.alwaysOriginal) {",1],
         ["        return renderAttachAppIcon(iconImage: image)","        let tile = UIGraphicsImageRenderer(size:CGSize(width:60,height:60)).image { output in\n            let ctx = output.cgContext\n            if let ramp = CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(), colors:ggBrandColors.map(\\.cgColor) as CFArray, locations:nil) {\n                ctx.drawLinearGradient(ramp,start:.zero,end:CGPoint(x:38,y:60),options:[.drawsAfterEndLocation])\n            }\n            image.draw(in:CGRect(x:9,y:16,width:42,height:28))\n        }\n        return renderAttachAppIcon(iconImage:tile)",1],
         ["private let ggSettingsTileName = \"GGSettingsUI/SettingsTile\"","",1],
@@ -64,7 +68,7 @@ EDITS = {
     "EyeGramGifts.swift": [
         ["        view.backgroundColor = UIColor(white:0.05,alpha:1)","        overrideUserInterfaceStyle = EGOrbit.style\n        view.backgroundColor = .systemBackground\n        web.scrollView.backgroundColor = .clear\n        web.backgroundColor = .clear\n        view.tintColor = EGOrbit.accent",1],
         ["\"<p style='color:white'>Отсутствуют ресурсы EyeGram</p>\"","\"<meta name=viewport content=width=device-width><style>:root{color-scheme:light dark}body{font:17px -apple-system;padding:32px}</style><p>Отсутствуют ресурсы EyeGram</p>\"",1],
-        ["        nameTag.backgroundColor = UIColor.black.withAlphaComponent(0.58)","        nameTag.backgroundColor = UIColor(red:0.05,green:0.09,blue:0.2,alpha:0.84)\n        nameTag.layer.cornerCurve = .continuous\n        nameTag.layer.borderWidth = 0.7\n        nameTag.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor",1],
+        ["        nameTag.backgroundColor = UIColor.black.withAlphaComponent(0.58)","        nameTag.backgroundColor = UIColor(white:0.065,alpha:0.78)\n        nameTag.layer.cornerCurve = .continuous",1],
         ["!UIAccessibility.isReduceMotionEnabled","!EGOrbit.reduce",2],
     ],
 }
