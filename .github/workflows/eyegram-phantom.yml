@@ -1,0 +1,47 @@
+name: Check native chat changes
+on:
+  workflow_dispatch:
+  push:
+    branches: [design/phantom-124]
+    paths:
+      - '.github/workflows/eyegram-phantom.yml'
+      - 'migration/telegram-ios/phantom_ui.py'
+      - 'migration/telegram-ios/tests/phantom/**'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run local event and privacy tests
+        working-directory: migration/telegram-ios
+        run: |
+          swiftc -swift-version 5 PhantomCore.swift tests/phantom/main.swift -o "$RUNNER_TEMP/phantom"
+          "$RUNNER_TEMP/phantom"
+      - name: Typecheck native iOS components
+        if: always()
+        working-directory: migration/telegram-ios
+        run: xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -typecheck Phantom*.swift
+      - uses: actions/checkout@v4
+        if: always()
+        with:
+          repository: ichmagmaus111/ghostgram
+          ref: 0622057a4f745a4a0e4ae81e13adeedc7651cead
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: |
+            submodules/TelegramUI/Sources
+      - name: Verify native menu integration on pinned source
+        if: always()
+        working-directory: migration/telegram-ios
+        run: |
+          python3 -m py_compile build_candidate.py
+          if test -f phantom_ui.py; then
+            python3 phantom_ui.py ../../upstream
+            cd ../../upstream/submodules/TelegramUI/Sources
+            xcrun --sdk iphoneos swiftc -frontend -parse ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift
+          fi
