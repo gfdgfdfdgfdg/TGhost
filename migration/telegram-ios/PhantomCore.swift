@@ -27,6 +27,7 @@ struct PhantomEntry {
         return versions.last { $0.at <= at }
     }
     func matches(_ input: String, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        if input.isEmpty { return true }
         let start = calendar.startOfDay(for: now)
         let query = input.lowercased().split(whereSeparator: { $0.isWhitespace })
         let corpus = (versions.map { $0.body + " " + $0.media } + targets + [kind]).joined(separator: " ")

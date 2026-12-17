@@ -176,6 +176,12 @@ def install(ui: Path, source: Path):
             }) { return }
         }
         if ggInterceptSendCurrentMessage(self, proceed: { [weak self] in self?.sendCurrentMessage(silentPosting: silentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod, postpone: postpone, messageEffect: messageEffect, sendWithoutFormatting: sendWithoutFormatting, completion: completion) }) { return }""")
+    patch("protect", "            content.body = GGStrings.Security.Notifications.hiddenText",
+          r"""            if GGSecuritySharedSettings.privateChatLocks.value(for: accountId.gg).contains(peerId.ggKey) || GGSecuritySharedSettings.privatePreviews.value(for: accountId.gg).contains(peerId.ggKey) {
+                content.title = "EyeGram"
+                content.subtitle = ""
+            }
+            content.body = GGStrings.Security.Notifications.hiddenText""")
     files["chat"] += "\n" + (ui / "telegram_chat.inc").read_text()
     components = ["PhantomCore", "PhantomDevice", "PhantomUI", "PhantomReplay"]
     chat = source / "submodules/TelegramUI/Sources/Chat"

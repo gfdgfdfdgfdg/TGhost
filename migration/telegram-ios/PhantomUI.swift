@@ -29,7 +29,6 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
     var security: ((String, Bool?) -> Bool)?
     var retention: ((String?) -> String)?
     var replayCheck: (([Int32]) -> Bool)?
-    var closeHandler: (() -> Void)?
 
     init(_ title: String, _ session: PhantomSession) {
         self.session = session
@@ -45,24 +44,22 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
         tableView.estimatedRowHeight = 68
     }
     func show() {
-        guard let session, session.visible, let anchor = session.presenter() else { return }
+        guard let session, session.visible, let anchor = session.presenter(), session.panel?.presentingViewController == nil else { return }
         session.stop()
         let nav = UINavigationController(rootViewController: self)
         nav.modalPresentationStyle = .pageSheet
-        nav.presentationController?.delegate = self
         session.panel = nav
         anchor.present(nav, animated: true)
+        nav.presentationController?.delegate = self
     }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         session?.panel = nil
-        closeHandler?()
     }
     @objc func close() { leave(nil) }
     private func leave(_ after: (() -> Void)?) {
         guard let session else { return }
         session.panel = nil
         navigationController?.dismiss(animated: true) { [weak session] in
-            self.closeHandler?()
             if session?.visible == true { after?() }
         }
     }
@@ -156,10 +153,10 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
     }
     private func results() {
         rows.removeAll()
-        add("Загруженная часть чата", "Фильтры можно сочетать. Вчера, сегодня, неделя, мои, от:ID, правки, удалённые, ссылки, файлы, голосовые. Поиск включает доступные версии.")
+        add("Фрагмент чата и до 250 сообщений из журнала", "Фильтры можно сочетать. Вчера, сегодня, неделя, мои, от:ID, правки, удалённые, ссылки, файлы, голосовые. Поиск включает доступные версии.")
         if isJournal {
             add(day.map { DateFormatter.localizedString(from: $0, dateStyle: .long, timeStyle: .none) } ?? "Выбрать дату") { [weak self] in self?.pickDay() }
-            if day != nil { add("Все даты") { [weak self] in self?.day = nil; self?.results() } }
+            if day != nil { add("Все даты") { [weak self] in self?.day = nil; self?.tableView.tableFooterView = nil; self?.results() } }
         }
         let count = rows.count
         for item in entries {
@@ -171,7 +168,7 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
                 let body = isJournal ? item.versions.last(where: { $0.at <= t })?.body ?? item.text : item.text
                 add(body.isEmpty ? item.kind : String(body.prefix(160)), "\(label) · \(phantomTime(t))") { [weak self] in
                     guard let self, let session = self.session else { return }
-                    if !self.isJournal { self.go(item.id); return }
+                    if !self.isJournal && !item.changed && item.removed == nil { self.go(item.id); return }
                     let sub = PhantomSheet("История сообщения", session)
                     sub.jump = self.jump
                     sub.history(item)
@@ -190,8 +187,9 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
         picker.addTarget(self, action: #selector(changeDate(_:)), for: .valueChanged)
         picker.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 190)
         tableView.tableFooterView = picker
-        tableView.scrollRectToVisible(picker.frame, animated: true)
         changeDate(picker)
+        tableView.layoutIfNeeded()
+        tableView.scrollRectToVisible(picker.frame, animated: true)
     }
     @objc private func changeDate(_ picker: UIDatePicker) { day = picker.date; results() }
     func rewind(_ messages: [PhantomEntry]) {
@@ -219,7 +217,7 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
         timeLabel.text = phantomTime(at)
         slider.accessibilityValue = timeLabel.text
         rows.removeAll()
-        add("По сохранённым событиям", "Показан загруженный фрагмент. Неизвестные версии пропущены.")
+        add("По сохранённым событиям", "Фрагмент чата и до 250 сообщений из журнала. Неизвестные версии пропущены.")
         for item in entries.reversed() {
             if let v = item.snapshot(at) {
                 add(v.body.isEmpty ? v.media : v.body, (item.mine ? "Я" : "Участник") + " · " + phantomTime(v.at)) { [weak self] in self?.go(item.id) }
@@ -233,7 +231,7 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
         let store = session.store
         rows.removeAll()
         add("Для этого чата", "Настройки уведомлений и блокировки действуют для всех тем этого чата. Остальные параметры хранятся на устройстве.")
-        for (key,label) in [("lock","Блокировать чат"),("push","Скрывать уведомления и превью"),("alias","Скрыть имя и фото в шапке"),("capture","Закрывать переписку при записи экрана"),("switcher","Закрывать в переключателе приложений"),("wifi","Скрывать шапку в любой сети Wi-Fi"),("night","Скрывать шапку с 23:00 до 07:00"),("links","Проверять ссылки перед переходом"),("files","Предупреждать при открытии документов"),("position","Запоминать место чтения"),("drafts","Копии черновиков на этом устройстве"),("clean","Удалять копии черновиков при выходе")] {
+        for (key,label) in [("lock","Блокировать чат"),("push","Скрывать имя и текст в push-уведомлениях, текст в списке чатов"),("alias","Скрыть имя и фото в шапке"),("capture","Закрывать переписку при записи экрана"),("switcher","Закрывать в переключателе приложений"),("wifi","Скрывать шапку в любой сети Wi-Fi"),("night","Скрывать шапку с 23:00 до 07:00"),("links","Проверять ссылки перед переходом"),("files","Предупреждать при открытии документов"),("position","Запоминать место чтения"),("drafts","Копии черновиков на этом устройстве"),("clean","Удалять копии черновиков при выходе")] {
             let shared = key == "lock" || key == "push"
             let state = shared ? security?(key,nil) ?? false : store.flag(key)
             add(label, checked: state) { [weak self, weak session] in
@@ -272,6 +270,9 @@ final class PhantomSheet: UITableViewController, UISearchBarDelegate, UIAdaptive
 
     func memory(vault: Bool, save: PhantomRecord? = nil, change: @escaping (inout [PhantomRecord]) -> Void = { _ in }) {
         isVault = vault
+        onSearch = nil
+        tableView.tableHeaderView = nil
+        records = []
         report([vault ? "Подтвердите доступ к сейфу…" : "Чтение с устройства…"])
         session?.store.access(vault: vault, change: { list in
             if let save { list.insert(save, at: 0) }

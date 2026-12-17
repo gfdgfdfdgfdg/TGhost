@@ -89,7 +89,6 @@ final class PhantomSession: NSObject {
     private var draft: DispatchWorkItem?
     private var lastDraft = ""
     var panel: UINavigationController?
-    var onClose: (() -> Void)?
     var onMask: ((Bool) -> Void)?
     var visible: Bool { root?.window != nil && cover.superview == nil && UIApplication.shared.applicationState == .active }
     init(scope: String) {
@@ -203,7 +202,6 @@ final class PhantomSession: NSObject {
         panel?.dismiss(animated: false)
         panel = nil
         if store.flag("clean") { store.access(change: { $0.removeAll { $0.type == "Черновик" } }, completion: { _ in }) }
-        onClose?()
     }
     @objc func stop() {
         send?.invalidate()
@@ -214,6 +212,7 @@ final class PhantomSession: NSObject {
         let seconds = store.number("delay")
         guard [3,5,10,15].contains(seconds), !body.string.isEmpty, let host, visible else { return false }
         if send != nil { stop(); return true }
+        lastDraft = body.string
         var left = seconds
         cancel.frame = CGRect(x: max(0, (host.bounds.width - 244) / 2), y: host.safeAreaInsets.top + 10, width: min(244, host.bounds.width), height: 44)
         cancel.autoresizingMask = [.flexibleLeftMargin,.flexibleRightMargin,.flexibleBottomMargin]
@@ -228,6 +227,11 @@ final class PhantomSession: NSObject {
         return true
     }
     func track(_ text: String) {
+        if send == nil && !store.flag("drafts") {
+            lastDraft = ""
+            draft?.cancel()
+            return
+        }
         guard text != lastDraft else { return }
         lastDraft = text
         stop()

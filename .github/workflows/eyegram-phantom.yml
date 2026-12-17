@@ -49,9 +49,9 @@ jobs:
           python3 -m py_compile build_candidate.py
           test -f phantom_ui.py
           python3 phantom_ui.py ../../upstream
-          xcrun --sdk iphoneos swiftc -frontend -parse ../../upstream/Ghostgram/Features/Shared/Sources/Security/*.swift ../../upstream/Ghostgram/Features/Security/Sources/ChatLock/*.swift
+          xcrun --sdk iphoneos swiftc -frontend -parse -target arm64-apple-ios13.0 ../../upstream/Ghostgram/Features/Shared/Sources/Security/*.swift ../../upstream/Ghostgram/Features/Security/Sources/ChatLock/*.swift
           cd ../../upstream/submodules/TelegramUI/Sources
-          xcrun --sdk iphoneos swiftc -frontend -parse ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift Chat/ChatControllerOpenPeer.swift ../Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift ../../ChatListUI/Sources/ChatListController.swift
+          xcrun --sdk iphoneos swiftc -frontend -parse -target arm64-apple-ios13.0 ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift Chat/ChatControllerOpenPeer.swift ../Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift ../../ChatListUI/Sources/ChatListController.swift
       - name: Exercise UIKit, delayed dispatch, privacy and two local video exports
         working-directory: migration/telegram-ios
         run: bash tests/phantom/smoke.sh

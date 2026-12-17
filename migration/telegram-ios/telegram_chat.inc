@@ -5,15 +5,24 @@ extension ChatControllerImpl {
     var phantomAvailable: Bool {
         guard let id = self.chatLocation.peerId, id.namespace != Namespaces.Peer.SecretChat,
               !(id.namespace == Namespaces.Peer.CloudUser && id.id._internalGetInt64Value() == 777000),
-              !self.presentationInterfaceState.isNotAccessible, self.presentationInterfaceState.subject == nil,
+              !self.presentationInterfaceState.isNotAccessible,
               case .standard(.default) = self.presentationInterfaceState.mode else { return false }
+        if let subject = self.presentationInterfaceState.subject {
+            if case .message = subject { return true }
+            return false
+        }
         return true
     }
     var phantomAllowed: Bool {
         phantomAvailable && !self.presentationInterfaceState.copyProtectionEnabled && !self.presentationInterfaceState.myCopyProtectionEnabled
     }
     func phantomConnect() {
-        guard phantomAvailable, let id = chatLocation.peerId else { return }
+        guard phantomAvailable, let id = chatLocation.peerId else {
+            phantomLocal?.detach()
+            phantomLocal = nil
+            phantomScope = ""
+            return
+        }
         let scope = "\(context.account.id):\(context.account.peerId.toInt64()):\(id.toInt64()):\(chatLocation.threadId ?? 0)"
         if phantomScope != scope {
             phantomLocal?.detach()
@@ -131,6 +140,38 @@ extension ChatControllerImpl {
         }
         return entries
     }
+    private func phantomHistory(_ panel: PhantomSheet, mode: String) {
+        guard let peer = self.chatLocation.peerId, let session = phantomLocal else { return }
+        let thread = self.chatLocation.threadId
+        let edits = GGAntiDeleteSettings.editHistory.value
+        let deletions = GGAntiDeleteSettings.enabled.value || GGAntiDeleteSettings.keepOwn.value
+        panel.report(["Чтение локальной истории…"])
+        let _ = (context.account.postbox.transaction { transaction -> [Message] in
+            var events = [GGAntiDeleteLogEntry]()
+            if edits { events += GGAntiDeleteIndexStore.readLog(transaction, kind: .edited, peerId: peer).entries }
+            if deletions { events += GGAntiDeleteIndexStore.readLog(transaction, kind: .deleted, peerId: peer).entries }
+            var seen = Set<Int32>()
+            var result = [Message]()
+            for event in events.sorted(by: { $0.time > $1.time }) {
+                guard !event.isArchiveOnly, event.namespace == Namespaces.Message.Cloud,
+                      thread == nil || thread == event.threadId, seen.insert(event.id).inserted else { continue }
+                let id = MessageId(peerId: peer, namespace: event.namespace, id: event.id)
+                if let m = transaction.getMessage(id), thread == nil || m.threadId == thread { result.append(m) }
+                if result.count >= 250 { break }
+            }
+            return result
+        } |> deliverOnMainQueue).startStandalone(next: { [weak self,weak panel,weak session] history in
+            guard let self, let panel, let session, self.phantomLocal === session,
+                  self.phantomAllowed, self.chatLocation.peerId == peer, self.chatLocation.threadId == thread else { return }
+            var entries = self.phantomWindow()
+            var seen = Set(entries.map { $0.id })
+            for message in history where seen.insert(message.id.id).inserted {
+                if let entry = self.phantomEntry(message) { entries.append(entry) }
+            }
+            if mode == "rewind" { panel.rewind(entries) }
+            else { panel.find(entries, journal: mode == "events") }
+        })
+    }
     private func phantomSheet(_ title: String) -> PhantomSheet? {
         guard let local = phantomLocal, local.visible, let peer = self.chatLocation.peerId else { return nil }
         let panel = PhantomSheet(title,local)
@@ -138,7 +179,14 @@ extension ChatControllerImpl {
         panel.restore = { [weak self] text in
             guard let self, self.phantomAllowed else { return }
             let state = self.presentationInterfaceState.interfaceState
-            guard state.editMessage == nil, state.forwardMessageIds == nil else { return }
+            guard state.editMessage == nil, state.forwardMessageIds == nil, state.composeInputState.content.allMedia.isEmpty else {
+                if let anchor = self.phantomLocal?.presenter() {
+                    let alert = UIAlertController(title: "Сначала завершите редактирование или отправку вложений", message: "Черновик сохранён.", preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    anchor.present(alert, animated: true)
+                }
+                return
+            }
             let result = NSMutableAttributedString(attributedString: state.composeInputState.inputText)
             if result.length != 0 { result.append(NSAttributedString(string: "\n")) }
             result.append(NSAttributedString(string: text))
@@ -208,7 +256,6 @@ extension ChatControllerImpl {
                     panel.show()
                     switch key {
                     case "memory","vault": panel.memory(vault: key == "vault")
-                    case "rewind": panel.rewind(owner.phantomWindow())
                     case "replay":
                         let entries = owner.phantomWindow()
                         panel.replayCheck = { [weak owner] ids in
@@ -221,7 +268,7 @@ extension ChatControllerImpl {
                             }
                         }
                         panel.replay(entries)
-                    default: panel.find(owner.phantomWindow(), journal: key == "events")
+                    default: owner.phantomHistory(panel, mode: key)
                     }
                 })
             }
