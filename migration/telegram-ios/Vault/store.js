@@ -37,12 +37,21 @@ function reply(id,data){
 function api(body){
  return new Promise((resolve,reject)=>{
  const id=++seq;
+ if(wallet&&body.action!=='list'&&body.action!=='current')body={...body,walletId:wallet.uid};
  const timeout=setTimeout(()=>{pending.delete(id);reject(Error('timeout'));},25000);
  pending.set(id,data=>{clearTimeout(timeout);data.error?reject(Error(data.error)):resolve(data);});
  window.webkit.messageHandlers.vault.postMessage({seq:id,body:JSON.parse(JSON.stringify(body))});
  });
 }
 function fail(err){
+ if(err.message==='wallet_changed'||err.message==='wallet_unavailable'){
+  hide();wallet=null;version++;$('#grid').setAttribute('aria-busy','false');$('#balance').textContent='';
+  $('#grid').innerHTML='';$('#options').innerHTML='';$('nav').innerHTML='';
+  $('[data-a="hub"]').hidden=true;
+  $('#count').textContent='Кошелёк недоступен';
+  $('#pages').innerHTML=btn('restart','Обновить')+(err.message==='wallet_unavailable'?btn('disconnectWallet','Отключить кошелёк'):'');
+  return;
+ }
  notify(({pair_rejected:'Проверьте код и аккаунт. Подключить можно только пустой кошелёк.',main_device:'Награда доступна на основном устройстве.',invalid_choice:'Проверьте тег, название или выбранное действие.',invalid_action:'Для этой функции требуется сервер EyeGram 121.',gift_locked:'Проверьте права владельца и получателя.',stale_or_insufficient_funds:'Проверьте цену, остаток EP и доступность подарка.',not_found:'Подарок не найден.'})[err.message]||'Нет ответа. Обновите данные перед повтором.',false,'error');
 }
 function style(b,p,t=0){
@@ -118,7 +127,7 @@ async function refresh(){
  $('#count').textContent=total?'Найдено '+fmt(total):'Ничего не найдено';
  $('#grid').innerHTML=rows.length?rows.map(card).join(''):'<p class="empty">'+icon('gift')+(tab==='mine'?'Здесь появятся ваши подарки. Попробуйте выбрать подарок в магазине.':'Измените запрос или выберите другие фильтры.')+'</p>';
  $('#pages').innerHTML=(offset?btn('prev','Назад'):'')+btn('reload','Обновить')+(offset+24<total?btn('next','Далее'):'');
- }catch(e){if(version===ticket){fail(e);$('#count').textContent='Ошибка загрузки';$('#pages').innerHTML=btn('reload','Повторить');}}
+ }catch(e){if(version===ticket){fail(e);if(!wallet)return;$('#count').textContent='Ошибка загрузки';$('#pages').innerHTML=btn('reload','Повторить');}}
  finally{if(version===ticket)$('#grid').setAttribute('aria-busy','false');}
 }
 async function load(){
@@ -130,7 +139,7 @@ async function load(){
 async function start(initial=0){
  $('#grid').setAttribute('aria-busy','true');
  try{await load();controls();await refresh();if(initial<0)await hub('hub',{},-initial);else if(initial)await openGift(initial);}
- catch(e){$('#grid').setAttribute('aria-busy','false');fail(e);$('#pages').innerHTML=btn('restart','Обновить');}
+ catch(e){$('#grid').setAttribute('aria-busy','false');fail(e);if(e.message==='wallet_unavailable')return;$('#pages').innerHTML=btn('restart','Обновить');}
 }
 function renderHistory(rows){
  return rows.map(h=>'<p>'+new Date(h.stamp*1000).toLocaleString('ru-RU')+' · '+verbs[h.kind]+'<br>'+(h.sender&&h.sender!==h.recipient?'№'+h.sender+' → ':'')+'№'+h.recipient+(h.amount?' · '+ep(h.amount):'')+'</p>').join('')+
