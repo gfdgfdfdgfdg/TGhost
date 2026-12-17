@@ -8,6 +8,7 @@ on:
       - 'migration/telegram-ios/phantom_ui.py'
       - 'migration/telegram-ios/Phantom*.swift'
       - 'migration/telegram-ios/telegram_chat.inc'
+      - 'migration/telegram-ios/build_candidate.py'
       - 'migration/telegram-ios/tests/phantom/**'
 permissions:
   contents: read
@@ -37,6 +38,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             submodules/TelegramUI/Sources
+            submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources
+            submodules/ChatListUI/Sources
             Ghostgram/Features/Shared/Sources/Security
             Ghostgram/Features/Security/Sources/ChatLock
       - name: Verify native menu integration on pinned source
@@ -48,5 +51,5 @@ jobs:
             python3 phantom_ui.py ../../upstream
             xcrun --sdk iphoneos swiftc -frontend -parse ../../upstream/Ghostgram/Features/Shared/Sources/Security/*.swift ../../upstream/Ghostgram/Features/Security/Sources/ChatLock/*.swift
             cd ../../upstream/submodules/TelegramUI/Sources
-            xcrun --sdk iphoneos swiftc -frontend -parse ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift
+            xcrun --sdk iphoneos swiftc -frontend -parse ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift Chat/ChatControllerOpenPeer.swift ../Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift ../../ChatListUI/Sources/ChatListController.swift
           fi

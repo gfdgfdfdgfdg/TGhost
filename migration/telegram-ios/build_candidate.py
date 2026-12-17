@@ -350,6 +350,8 @@ admin_native_source = root / "migration/telegram-ios/EyeGramAdminController.swif
 admin_native_target = source / "Ghostgram/GGSettingsUI/Sources/Screens/EyeGramAdminController.swift"
 from orbit_ui import install as install_orbit_ui
 install_orbit_ui(admin_native_source.parent, admin_native_target)
+from phantom_ui import install as install_phantom
+install_phantom(admin_native_source.parent, source)
 
 # Replace remaining user-facing legacy brand strings without renaming internal
 # Ghostgram modules, Swift types, imports or filesystem paths.
@@ -446,7 +448,7 @@ for catalog in (source / "Telegram").rglob("*.appiconset"):
 command = ["python3", "build-system/Make/Make.py",
            "--cacheDir=" + str(pathlib.Path.home() / "eyegram-upstream-cache"),
            "build", "--configurationPath=" + str(config_path), "--xcodeManagedCodesigning",
-           "--buildNumber=123", "--configuration=release_arm64"]
+           "--buildNumber=124", "--configuration=release_arm64"]
 try:
     process = subprocess.Popen(command, cwd=source, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
@@ -463,7 +465,7 @@ try:
     import shutil, zipfile, plistlib, hashlib
     out = root / "migration/telegram-ios/artifacts"
     out.mkdir(exist_ok=True)
-    target = out / "EyeGram-13.0-build123-ARM64.ipa"
+    target = out / "EyeGram-13.0-build124-ARM64.ipa"
     shutil.copyfile(ipa, target)
     # Preserve upstream notices in the unsigned bundle. Do not copy the legacy
     # TDLib-only notice file and claim it covers the official client's dependencies.
@@ -509,7 +511,7 @@ try:
         assert info["CFBundleIdentifier"] == "com.testlab.tghost"
         assert info["CFBundleDisplayName"] == "EYEGRAM"
         assert info.get("CFBundleShortVersionString")
-        assert str(info.get("CFBundleVersion")) == "123", "Unexpected build number"
+        assert str(info.get("CFBundleVersion")) == "124", "Unexpected build number"
         assert info.get("MinimumOSVersion")
         executable = info.get("CFBundleExecutable", "Telegram")
         for asset in assets:
