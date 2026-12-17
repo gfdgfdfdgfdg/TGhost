@@ -88,8 +88,11 @@ export async function chaosRequest(request,env,actor,{json,sha256,bearer,policyF
     const r=await db.prepare(`SELECT c.version,c.config,c.updated_at FROM profile_chaos c JOIN users u ON u.id=c.user_id
       WHERE c.profile_key=? AND c.active=1 AND ${eligible}`).bind(body.key).first();
     if(!r)return json({active:false});
+    let config;
+    try{config=JSON.parse(r.config);}catch{return json({active:false});}
+    if(!valid(config))return json({active:false});
     if(r.version===body.version)return json({active:true,version:r.version});
-    return json({active:true,version:r.version,elapsedMs:Math.max(0,Date.now()-r.updated_at*1000),config:JSON.parse(r.config)});
+    return json({active:true,version:r.version,elapsedMs:Math.max(0,Date.now()-r.updated_at*1000),config});
   }
   if(u.role!=='admin'||u.status!=='active')return fail('admin_only',403);
   if(u.telegram_id)await bindIdentity(db,u.id,u.telegram_id,await hash(u.telegram_id));
