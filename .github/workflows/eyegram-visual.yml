@@ -28,7 +28,9 @@ jobs:
         run: npm run check && npm run test:store && npm test
       - if: always()
         working-directory: worker
-        run: node tests/gallery.visual.mjs
+        run: |
+          npx --no-install playwright install ffmpeg
+          node tests/gallery.visual.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
