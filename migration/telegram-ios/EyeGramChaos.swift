@@ -105,7 +105,10 @@ public final class EyeGramChaosView: UIView {
     private var start: CFTimeInterval = 0
     private var mode = 0
     private weak var horizon: EventHorizon?
-    private var played = false
+    private var completedRevision = 0
+    private var launch: DispatchWorkItem?
+    private var attempts = 0
+    private var capturedRegion = CGRect.zero
     private let parallax = UIInterpolatingMotionEffect(keyPath:"center.x",type:.tiltAlongHorizontalAxis)
     private let stop = UIButton(type:.system)
 
@@ -135,6 +138,7 @@ public final class EyeGramChaosView: UIView {
     }
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { completedRevision = 0; stopped = false }
         visits.update(self,account,peer)
         restart()
     }
@@ -151,7 +155,7 @@ public final class EyeGramChaosView: UIView {
         self.account = account
         self.peer = peer
         visits.update(self,account,peer)
-        played = false
+        completedRevision = 0
         stopped = false
         restart()
     }
@@ -160,18 +164,27 @@ public final class EyeGramChaosView: UIView {
         avatar = CGPoint(x:center.x,y:bounds.midY)
         radius = diameter/2
         stop.frame = CGRect(x:avatar.x+radius*0.68-18,y:avatar.y-radius*0.76-18,width:36,height:36)
-        if let effect = horizon, abs(effect.frame.midY-center.y)>12 || effect.bounds.width != host.bounds.width { effect.finish() }
+        let current = captureRegion(host)
+        if let effect = horizon, abs(current.midY-capturedRegion.midY)>12 || abs(current.height-capturedRegion.height)>10 || current.width != capturedRegion.width {
+            effect.finish()
+            horizon = nil
+        }
         let next = visible && diameter>60 && host.bounds.width>160
         let changed = next != shown
         shown = next
         if superview !== host { host.addSubview(self) }
         if changed { restart() }
+        else if next { scheduleCapture() }
     }
     private var avatar = CGPoint.zero
     private var radius:CGFloat = 0
     private func clearArt() {
         removeMotionEffect(parallax)
+        launch?.cancel()
+        launch = nil
+        attempts = 0
         horizon?.finish()
+        horizon = nil
         frames?.invalidate()
         frames = nil
         isHidden = true
@@ -211,10 +224,18 @@ public final class EyeGramChaosView: UIView {
         poll(epoch)
     }
     private func poll(_ ticket:Int) {
-        guard ticket == epoch, window != nil, EyeGramAccess.shared.isCurrent(account) else { shutdown(); return }
+        guard ticket == epoch, window != nil, shown, !offline, !stopped else { return }
+        guard EyeGramAccess.shared.isCurrent(account) else {
+            clearArt()
+            check?.invalidate()
+            check = Timer.scheduledTimer(withTimeInterval:2,repeats:false) { [weak self] _ in self?.poll(ticket) }
+            return
+        }
         let sent = CACurrentMediaTime()
         EyeGramAccess.shared.chaos(account,peer:peer,editor:false,data:["version":revision]) { [weak self] value in
             guard let self = self, self.epoch == ticket else { return }
+            guard EyeGramAccess.shared.isCurrent(self.account) else { self.poll(ticket); return }
+            if value?["active"] as? Bool == false { self.completedRevision = 0 }
             if value?["active"] as? Bool == true, let v = value?["version"] as? Int, v>0 {
                 if self.revision != v {
                     self.clearArt()
@@ -246,18 +267,7 @@ public final class EyeGramChaosView: UIView {
             parallax.maximumRelativeValue = 4
             addMotionEffect(parallax)
         }
-        if c.preset == "singularity", !played, let host = superview {
-            let region = frame.insetBy(dx:0,dy:-min(56,radius)).intersection(host.bounds)
-            if region.width>120,region.height>80 {
-                isHidden = true
-                if let effect = EventHorizon(host:host,region:region,moderate:mode==1,rate:c.speed) {
-                    host.insertSubview(effect,belowSubview:self)
-                    horizon = effect
-                    played = true
-                }
-                isHidden = false
-            }
-        }
+        scheduleCapture()
         let slow = ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= 2
         let fps:Double = slow ? 12 : (mode == 0 ? 30 : 20)
         let timer = Timer(timeInterval:1/fps,repeats:true) { [weak self] timer in
@@ -266,6 +276,42 @@ public final class EyeGramChaosView: UIView {
         }
         frames = timer
         RunLoop.main.add(timer,forMode:.common)
+    }
+
+    private func captureRegion(_ host:UIView) -> CGRect {
+        frame.insetBy(dx:0,dy:-min(56,radius)).intersection(host.bounds)
+    }
+
+    // Only completed playback consumes a publication. Layout and account changes
+    // must not suppress a new viewer or a new revision of the same preset.
+    private func scheduleCapture() {
+        guard mode < 2, design?.preset == "singularity", revision != completedRevision,
+              horizon == nil, launch == nil, attempts < 3, window != nil, shown else { return }
+        let ticket = epoch
+        let version = revision
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, ticket == self.epoch, version == self.revision else { return }
+            self.launch = nil
+            guard let host = self.superview, let c = self.design, self.window != nil,
+                  self.shown, !self.stopped, !self.offline, self.mode < 2,
+                  EyeGramAccess.shared.isCurrent(self.account), !UIAccessibility.isReduceMotionEnabled else { return }
+            let region = self.captureRegion(host)
+            guard region.width > 120, region.height > 80 else { return }
+            self.attempts += 1
+            self.isHidden = true
+            defer { self.isHidden = false }
+            guard let effect = EventHorizon(host:host,region:region,moderate:self.mode == 1,rate:c.speed) else { return }
+            self.capturedRegion = region
+            self.horizon = effect
+            effect.didComplete = { [weak self] in
+                guard let self = self, ticket == self.epoch, version == self.revision else { return }
+                self.completedRevision = version
+                self.setNeedsDisplay()
+            }
+            host.insertSubview(effect,belowSubview:self)
+        }
+        launch = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.24,execute:work)
     }
 
     private func wings(_ ctx:CGContext,_ t:CGFloat,_ strength:CGFloat) {
@@ -349,6 +395,21 @@ public final class EyeGramChaosView: UIView {
         ctx.translateBy(x:avatar.x+shake*2*sin(12*t),y:avatar.y+shake*1.5*cos(9*t))
         let scale = 1+0.07*zoom
         ctx.scaleBy(x:scale,y:scale)
+        if c.preset == "singularity" {
+            // A static accretion disk remains legible even without a Metal device.
+            ctx.saveGState()
+            ctx.rotate(by:-0.32)
+            ctx.scaleBy(x:1,y:0.33)
+            for i in 0..<4 {
+                let r = radius * (1.18 + CGFloat(i)*0.12)
+                let angle = t * (0.34+CGFloat(i)*0.07)+CGFloat(i)*1.5
+                let band = UIBezierPath(arcCenter:.zero,radius:r,startAngle:angle,endAngle:angle+4.4,clockwise:true)
+                band.lineWidth = i == 1 ? 5 : 2
+                ink[i%3].withAlphaComponent(0.54).setStroke()
+                band.stroke()
+            }
+            ctx.restoreGState()
+        }
         if c.preset == "wings" { wings(ctx,t,power) }
         if c.preset == "inferno" || c.preset == "ice" { mist(ctx,t,c.preset == "ice") }
         for i in 0..<3 {
@@ -436,7 +497,7 @@ private struct ChaosSettings: SwiftUI.View {
     @State private var status = ""
     private let names = ["Полные эффекты","Умеренные эффекты","Минимальные эффекты","Отключить"]
     var body: some SwiftUI.View {
-        Section(header: Text("Живые профили EyeGram")) {
+        Section(header: Text("Живые профили"), footer: Text("При уменьшении движения iOS оформление статичное. Пауза на аватаре скрывает его до закрытия профиля.")) {
             Picker("Эффекты",selection:Binding(get:{ self.mode },set:{ value in
                 self.mode = value
                 UserDefaults.standard.set(value,forKey:"EyeGram.Chaos.View."+self.account)
@@ -444,9 +505,8 @@ private struct ChaosSettings: SwiftUI.View {
             })) {
                 ForEach(0..<4,id:\.self) { i in Text(self.names[i]).tag(i) }
             }
-            Text("При уменьшении движения iOS анимация отключается. Кнопка паузы на аватаре скрывает оформление до закрытия профиля.").font(.footnote)
             if let payload = data {
-                NavigationLink(destination:ChaosEditor(account:account,initial:payload)) { Text("CHAOS ENGINE") }
+                NavigationLink(destination:ChaosEditor(account:account,initial:payload)) { HStack { Image(systemName:"waveform").foregroundColor(Color(EGOrbit.accent)); Text("CHAOS ENGINE") } }
             } else if !status.isEmpty {
                 Button(status) { load() }
             }
@@ -752,6 +812,7 @@ fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
     }
     required init(coder:NSCoder) { fatalError() }
     func mtkView(_ view:MTKView,drawableSizeWillChange size:CGSize) {}
+    var didComplete: (() -> Void)?
     func finish() {
         isPaused = true
         delegate = nil
@@ -761,7 +822,8 @@ fragment float4 pigment(V f [[stage_in]],texture2d<float> tex [[texture(0)]]){
         let now = CACurrentMediaTime()
         if began == nil { began = now }
         let t = Float(now-(began ?? now))*speed
-        guard t<6.2,window != nil,!UIAccessibility.isReduceMotionEnabled else { finish();return }
+        guard window != nil,!UIAccessibility.isReduceMotionEnabled else { finish();return }
+        if t >= 6.2 { didComplete?(); didComplete = nil; finish(); return }
         guard let target = currentRenderPassDescriptor, let surface = currentDrawable,
               let cmd = queue.makeCommandBuffer(),let encoder = cmd.makeRenderCommandEncoder(descriptor:target) else { finish();return }
         let ratio = Float(bounds.width/max(1,bounds.height))
