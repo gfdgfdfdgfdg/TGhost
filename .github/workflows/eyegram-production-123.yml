@@ -30,7 +30,15 @@ jobs:
           set -euo pipefail
           curl -fsS --max-time 20 https://eyegram-control.fun-pay-traikmen.workers.dev/health | jq -e 'select(.service=="eyegram-control" and .ok) | {service,identity_revision,gifts_revision,admin_revision}'
           if [ -z "$TOKEN" ]; then echo "::error::Missing CLOUDFLARE_API_TOKEN"; exit 1; fi
-          if [ -z "$ACCOUNT" ]; then echo "::error::Missing CLOUDFLARE_ACCOUNT_ID"; exit 1; fi
+          if [ -z "$ACCOUNT" ]; then
+            candidates=$(curl -fsS -H "Authorization: Bearer $TOKEN" https://api.cloudflare.com/client/v4/accounts | jq -er '.result[].id')
+            for id in $candidates; do
+              if curl -fsS -H "Authorization: Bearer $TOKEN" "https://api.cloudflare.com/client/v4/accounts/$id/workers/subdomain" | jq -e '.result.subdomain=="fun-pay-traikmen"' >/dev/null; then ACCOUNT="$id"; break; fi
+            done
+          fi
+          test -n "$ACCOUNT"
+          echo "::add-mask::$ACCOUNT"
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT" >> "$GITHUB_ENV"
           api() { curl -fsS --max-time 25 -H "Authorization: Bearer $TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/$1"; }
           api workers/subdomain | jq -e '.result.subdomain=="fun-pay-traikmen"'
           DB=$(api workers/scripts/eyegram-control/settings | jq -er '.result.bindings | map(select(.name=="DB" and .type=="d1")) | .[0].id // empty')
@@ -46,7 +54,6 @@ jobs:
       - name: Deploy existing Worker preserving variables
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
         run: ./node_modules/.bin/wrangler deploy --config production.toml --keep-vars
       - name: Verify live revision and authentication
         run: |
