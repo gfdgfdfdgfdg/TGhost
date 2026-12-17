@@ -849,6 +849,7 @@ async function swap(env,user,policy,b) {
 const socialDDL=[
  "CREATE TABLE IF NOT EXISTS eg_wallet_codes(source INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,digest TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS eg_wallet_links(member INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,source INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,CHECK(member<>source))",
+ "CREATE TRIGGER IF NOT EXISTS eg_wallet_retire AFTER UPDATE OF role,status,linked_to,reported_telegram_id ON users WHEN new.role<>'user' OR new.status<>'active' OR new.linked_to IS NOT NULL OR old.reported_telegram_id IS NOT new.reported_telegram_id BEGIN DELETE FROM eg_wallet_codes WHERE source=new.id; DELETE FROM eg_wallet_links WHERE source=new.id OR member=new.id; END",
  "CREATE INDEX IF NOT EXISTS eg_wallet_source ON eg_wallet_links(source)",
  "CREATE TRIGGER IF NOT EXISTS eg_wallet_consume AFTER INSERT ON eg_wallet_links BEGIN DELETE FROM eg_wallet_codes WHERE source IN (new.source,new.member); END",
  "CREATE TABLE IF NOT EXISTS eg_dutch(serial INTEGER PRIMARY KEY REFERENCES eg_assets(serial),start INTEGER NOT NULL,opened INTEGER NOT NULL DEFAULT(unixepoch()))",
@@ -1111,7 +1112,8 @@ async function giftAction(request,env){
   const action=body.action||'list';
   if(['issueWallet','pairWallet','disconnectWallet'].includes(action))return pairWallet(env,user,body);
   const wallet=await walletFor(env,user);
-  if(!wallet)return json({error:'pair_rejected'},403);
+  if(!wallet)return json({error:'wallet_unavailable'},403);
+  if(body.walletId!==undefined&&body.walletId!==wallet.id)return json({error:'wallet_changed'},409);
   const paired=wallet.id!==user.id;
   const rights=paired?await policyForUser(env,wallet):policy;
   if(action==='current')return json({badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
