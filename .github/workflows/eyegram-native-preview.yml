@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   preview:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -101,8 +101,6 @@ jobs:
           xcrun simctl io "$DEVICE" recordVideo --codec=h264 screens/Studio.mp4 &
           recorder=$!
           sleep 6
-          kill -INT "$recorder" || true
-          wait "$recorder" || true
           for theme in initial-light dark light; do
             if [ "$theme" != initial-light ]; then
               xcrun simctl ui "$DEVICE" appearance "$theme"
@@ -113,6 +111,16 @@ jobs:
             base64 -i "$theme.jpg" | fold -w 2700 | sed "s/^/EGSHOT:$theme:/"
             echo
           done
+          kill -INT "$recorder" || true
+          for i in {1..20}; do
+            kill -0 "$recorder" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$recorder" 2>/dev/null; then
+            echo "Recording did not finalize on time"
+            exit 1
+          fi
+          test -s screens/Studio.mp4
       - uses: actions/upload-artifact@v4
         if: always()
         with:
