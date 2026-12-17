@@ -8,13 +8,20 @@ enum EGOrbit {
     static var mode: Int { UserDefaults.standard.integer(forKey: preference) }
     static var style: UIUserInterfaceStyle { mode == 1 ? .light : (mode == 2 ? .dark : .unspecified) }
     static var reduce: Bool { UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled }
-    static let accent = UIColor { $0.userInterfaceStyle == .dark ? UIColor(red:0.57,green:0.82,blue:1,alpha:1) : UIColor(red:0.03,green:0.32,blue:0.73,alpha:1) }
-    static let surface = UIColor { traits in
-        let solid = UIAccessibility.isReduceTransparencyEnabled || traits.accessibilityContrast == .high
-        return traits.userInterfaceStyle == .dark
-          ? UIColor(red:0.094,green:0.129,blue:0.212,alpha:solid ? 1 : 0.79)
-          : UIColor(white:1,alpha:solid ? 1 : 0.81)
+    static func color(_ light:Int,_ dark:Int) -> UIColor {
+        UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red:CGFloat(rgb >> 16)/255,green:CGFloat((rgb >> 8) & 255)/255,blue:CGFloat(rgb & 255)/255,alpha:1)
+        }
     }
+    static let accent = color(0x245AD6,0x8CB5FF)
+    static let primary = color(0x2258D4,0x2258D4)
+    static let canvas = color(0xF5F5F7,0x0B0B0D)
+    static let surface = color(0xFFFFFF,0x141416)
+    static let raised = color(0xFAFAFC,0x1C1C20)
+    static let text = color(0x17171A,0xF5F5F7)
+    static let muted = color(0x666670,0xA1A1AA)
+    static let separator = UIColor.label.withAlphaComponent(0.08)
     static let radius: CGFloat = 20
     static let duration = 0.34
     static func enter(_ view:UIView) {
@@ -31,15 +38,16 @@ enum EGOrbit {
         controller.tableView.backgroundView = EGOrbitSky(frame:.zero)
         controller.tableView.backgroundColor = .clear
         controller.tableView.tintColor = accent
-        controller.tableView.separatorColor = .separator
+        controller.tableView.separatorColor = separator
         controller.tableView.rowHeight = UITableView.automaticDimension
         controller.tableView.estimatedRowHeight = 62
     }
     static func cell(_ cell:UITableViewCell) {
         cell.backgroundColor = surface
+        cell.textLabel?.textColor = text
         cell.textLabel?.font = .preferredFont(forTextStyle:.body)
         cell.detailTextLabel?.font = .preferredFont(forTextStyle:.subheadline)
-        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.textColor = muted
         for label in [cell.textLabel,cell.detailTextLabel] {
             label?.adjustsFontForContentSizeCategory = true
             label?.numberOfLines = 0
@@ -56,15 +64,14 @@ enum EGOrbit {
             let title = button.title(for:.normal)
             var style: UIButton.Configuration = primary ? .prominentGlass() : .glass()
             style.title = title
-            style.baseBackgroundColor = primary ? UIColor.systemBlue : nil
+            style.baseBackgroundColor = primary ? EGOrbit.primary : nil
             button.configuration = style
         } else {
-            button.backgroundColor = primary ? UIColor.systemBlue : surface
+            button.backgroundColor = primary ? EGOrbit.primary : surface
             if primary { button.setTitleColor(.white,for:.normal) }
             button.layer.cornerRadius = radius
             button.layer.cornerCurve = .continuous
-            button.layer.borderWidth = 0.75
-            button.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            button.layer.borderWidth = 0
         }
         if #available(iOS 13.4,*) { button.isPointerInteractionEnabled = true }
     }
@@ -74,6 +81,7 @@ enum EGOrbit {
         sky.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         controller.view.insertSubview(sky,at:0)
         let badge = EGOrbitFace(frame:.zero)
+        badge.expression(1)
         badge.heightAnchor.constraint(equalToConstant:108).isActive = true
         stack.insertArrangedSubview(badge,at:0)
         EGOrbit.button(button,primary:true)
@@ -83,49 +91,12 @@ enum EGOrbit {
 }
 
 final class EGOrbitSky: UIView {
-    private let sky = CAGradientLayer()
-    private let lights = [CAGradientLayer(),CAGradientLayer()]
     override init(frame:CGRect) {
         super.init(frame:frame)
+        backgroundColor = EGOrbit.canvas
         isUserInteractionEnabled = false
-        layer.addSublayer(sky)
-        for light in lights {
-            layer.addSublayer(light)
-            light.type = .radial
-            light.startPoint = CGPoint(x:0.5,y:0.5)
-            light.endPoint = CGPoint(x:1,y:1)
-        }
-        clipsToBounds = true
-        recolor()
     }
     required init?(coder:NSCoder) { return nil }
-    override func traitCollectionDidChange(_ previousTraitCollection:UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        recolor()
-    }
-    private func recolor() {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let stops: [Int] = dark ? [0x080D1C,0x151C37,0x080E18] : [0xEBF4FF,0xF5F5FD,0xDDECFB]
-        sky.colors = stops.map { (n:Int) -> CGColor in
-            let red = CGFloat(n >> 16) / 255.0
-            let green = CGFloat((n >> 8) & 255) / 255.0
-            let blue = CGFloat(n & 255) / 255.0
-            return UIColor(red:red,green:green,blue:blue,alpha:1).cgColor
-        }
-        for (index,color) in [UIColor.systemBlue,.systemPurple].enumerated() {
-            lights[index].colors = [color.withAlphaComponent(dark ? 0.29 : 0.13).cgColor,color.withAlphaComponent(0).cgColor]
-        }
-    }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        sky.frame = bounds
-        let d = min(780,max(bounds.width,bounds.height * 0.72))
-        lights[0].frame = CGRect(x:-0.52*d,y:-0.44*d,width:d,height:d)
-        lights[1].frame = CGRect(x:bounds.width-0.64*d,y:bounds.height*0.36,width:d,height:d)
-        CATransaction.commit()
-    }
 }
 
 private struct EGBackdrop:UIViewRepresentable {
@@ -135,9 +106,9 @@ private struct EGBackdrop:UIViewRepresentable {
 extension SwiftUI.View {
     @ViewBuilder func orbitList() -> some SwiftUI.View {
         if #available(iOS 16.0,*) {
-            self.scrollContentBackground(.hidden).background(EGBackdrop().ignoresSafeArea()).tint(Color(EGOrbit.accent))
+            self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(EGBackdrop().ignoresSafeArea()).tint(Color(EGOrbit.accent))
         } else {
-            self.accentColor(Color(EGOrbit.accent))
+            self.listStyle(GroupedListStyle()).accentColor(Color(EGOrbit.accent))
         }
     }
     @ViewBuilder func orbitSurface() -> some SwiftUI.View {
@@ -145,18 +116,24 @@ extension SwiftUI.View {
             self.glassEffect(.regular, in: RoundedRectangle(cornerRadius:EGOrbit.radius,style:.continuous))
         } else if #available(iOS 15.0,*), !UIAccessibility.isReduceTransparencyEnabled {
             self.background(.regularMaterial,in:RoundedRectangle(cornerRadius:EGOrbit.radius,style:.continuous))
-                .overlay(RoundedRectangle(cornerRadius:EGOrbit.radius).stroke(Color.white.opacity(0.26),lineWidth:1))
         } else {
             self.background(Color(UIColor.secondarySystemGroupedBackground)).cornerRadius(EGOrbit.radius)
         }
     }
 }
 
-// Original miniature: ceramic sun, crowned enamel hearts and a tilted orbital ring.
+// Three sculpted expressions share one head, camera and studio lighting rig.
 final class EGOrbitFace: UIView {
     private let render = SCNView(frame:.zero)
     private let rig = SCNNode()
-    private let ring = SCNNode()
+    private var expressions = [SCNNode]()
+    private var mood = 0
+    func expression(_ value:Int) {
+        mood = max(0,min(2,value))
+        for (i,node) in expressions.enumerated() { node.isHidden = i != mood }
+        accessibilityLabel = ["Влюблённый","Улыбка","Восторг"][mood] + " · EyeGram"
+        render.setNeedsDisplay()
+    }
     private let face = SCNNode()
     private var built = false
     private var resting = false
@@ -167,7 +144,7 @@ final class EGOrbitFace: UIView {
     override init(frame:CGRect) {
         super.init(frame:frame)
         isAccessibilityElement = true
-        accessibilityLabel = "Спутник EyeGram"
+        expression(0)
         accessibilityTraits = .button
         accessibilityHint = "Показать реакцию"
         render.backgroundColor = .clear
@@ -213,11 +190,10 @@ final class EGOrbitFace: UIView {
         render.scene = scene
         scene.rootNode.addChildNode(rig)
         rig.addChildNode(face)
-        rig.addChildNode(ring)
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.usesOrthographicProjection = true
-        camera.camera?.orthographicScale = 1.65
+        camera.camera?.orthographicScale = 1.29
         camera.position = SCNVector3(0,0,6)
         scene.rootNode.addChildNode(camera)
         render.pointOfView = camera
@@ -231,8 +207,8 @@ final class EGOrbitFace: UIView {
             node.position = p
             scene.rootNode.addChildNode(node)
         }
-        light(.ambient,360,.white,SCNVector3Zero)
-        light(.omni,920,UIColor(red:1,green:0.91,blue:0.77,alpha:1),SCNVector3(-3,4,4))
+        light(.ambient,470,.white,SCNVector3Zero)
+        light(.omni,850,UIColor(red:1,green:0.91,blue:0.77,alpha:1),SCNVector3(-3,4,4))
         light(.omni,1080,UIColor(red:0.54,green:0.74,blue:1,alpha:1),SCNVector3(3,2,-2))
         light(.omni,380,UIColor(red:1,green:0.56,blue:0.49,alpha:1),SCNVector3(1,-4,1))
         func material(_ geo:SCNGeometry,_ color:UIColor) {
@@ -245,42 +221,77 @@ final class EGOrbitFace: UIView {
         }
         let porcelain = SCNSphere(radius:1)
         porcelain.segmentCount = 56
-        material(porcelain,UIColor(red:1,green:0.62,blue:0.065,alpha:1))
+        material(porcelain,UIColor(red:1,green:0.71,blue:0.115,alpha:1))
         face.geometry = porcelain
-        let band = SCNTorus(ringRadius:1.43,pipeRadius:0.036)
-        material(band,UIColor(red:0.65,green:0.77,blue:1,alpha:1))
-        ring.geometry = band
-        ring.eulerAngles = SCNVector3(0.43,0,0.28)
-        let pearl = SCNSphere(radius:0.106)
-        material(pearl,UIColor.white)
-        let satellite = SCNNode(geometry:pearl)
-        satellite.position = SCNVector3(1.43,0,0)
-        ring.addChildNode(satellite)
-        let heart = UIBezierPath()
-        heart.move(to:CGPoint(x:0,y:-0.24))
-        heart.addCurve(to:CGPoint(x:0,y:0.15),controlPoint1:CGPoint(x:0.49,y:0.08),controlPoint2:CGPoint(x:0.16,y:0.42))
-        heart.addCurve(to:CGPoint(x:0,y:-0.24),controlPoint1:CGPoint(x:-0.16,y:0.42),controlPoint2:CGPoint(x:-0.49,y:0.08))
-        heart.close()
-        for side:Float in [-1,1] {
-            let enamel = SCNShape(path:heart,extrusionDepth:0.11)
-            enamel.chamferRadius = 0.042
-            material(enamel,UIColor(red:0.95,green:0.035,blue:0.17,alpha:1))
-            let eye = SCNNode(geometry:enamel)
-            eye.position = SCNVector3(side*0.39,0.22,0.92)
-            eye.eulerAngles = SCNVector3(-0.2,side*0.32,side*0.12)
-            face.addChildNode(eye)
+        // Author curves in 100-unit space. Tessellating the old fractional
+        // paths at the default flatness collapsed the mouth and heart lobes.
+        func shape(_ path:UIBezierPath, _ color:UIColor, depth:CGFloat=9) -> SCNNode {
+            path.flatness = 0.12
+            path.close()
+            let geo = SCNShape(path:path,extrusionDepth:depth)
+            geo.chamferRadius = depth*0.31
+            material(geo,color)
+            let result = SCNNode(geometry:geo)
+            result.scale = SCNVector3(0.01,0.01,0.01)
+            return result
         }
-        let mouth = UIBezierPath()
-        mouth.move(to:CGPoint(x:-0.31,y:0.06))
-        mouth.addQuadCurve(to:CGPoint(x:0.31,y:0.06),controlPoint:CGPoint(x:0,y:0))
-        mouth.addCurve(to:CGPoint(x:-0.31,y:0.06),controlPoint1:CGPoint(x:0.23,y:-0.31),controlPoint2:CGPoint(x:-0.23,y:-0.31))
-        mouth.close()
-        let smile = SCNShape(path:mouth,extrusionDepth:0.05)
-        material(smile,UIColor(red:0.23,green:0.05,blue:0.075,alpha:1))
-        let lips = SCNNode(geometry:smile)
-        lips.position = SCNVector3(0,-0.28,0.96)
-        lips.eulerAngles.x = 0.3
-        face.addChildNode(lips)
+        let heart = UIBezierPath()
+        heart.move(to:CGPoint(x:0,y:-25))
+        heart.addCurve(to:CGPoint(x:-28,y:8),controlPoint1:CGPoint(x:-8,y:-19),controlPoint2:CGPoint(x:-28,y:-6))
+        heart.addCurve(to:CGPoint(x:0,y:18),controlPoint1:CGPoint(x:-28,y:25),controlPoint2:CGPoint(x:-10,y:31))
+        heart.addCurve(to:CGPoint(x:28,y:8),controlPoint1:CGPoint(x:10,y:31),controlPoint2:CGPoint(x:28,y:25))
+        heart.addCurve(to:CGPoint(x:0,y:-25),controlPoint1:CGPoint(x:28,y:-6),controlPoint2:CGPoint(x:8,y:-19))
+        let brown = UIColor(red:0.24,green:0.085,blue:0.04,alpha:1)
+        let ruby = UIColor(red:0.96,green:0.04,blue:0.16,alpha:1)
+        for style in 0...2 {
+            let group = SCNNode()
+            face.addChildNode(group)
+            expressions.append(group)
+            for side:Float in [-1,1] {
+                let eye:SCNNode
+                if style == 0 {
+                    eye = shape(heart,ruby,depth:13)
+                } else if style == 1 {
+                    let lens = SCNSphere(radius:0.144)
+                    material(lens,brown)
+                    eye = SCNNode(geometry:lens)
+                    eye.scale = SCNVector3(0.87,1.34,0.6)
+                    let pearl = SCNSphere(radius:0.034)
+                    material(pearl,.white)
+                    let glint = SCNNode(geometry:pearl)
+                    glint.position = SCNVector3(-0.035,0.047,0.135)
+                    eye.addChildNode(glint)
+                } else {
+                    let arch = UIBezierPath()
+                    arch.move(to:CGPoint(x:-20,y:-4))
+                    arch.addCurve(to:CGPoint(x:20,y:-4),controlPoint1:CGPoint(x:-18,y:23),controlPoint2:CGPoint(x:18,y:23))
+                    arch.addQuadCurve(to:CGPoint(x:-20,y:-4),controlPoint:CGPoint(x:0,y:13))
+                    eye = shape(arch,brown)
+                }
+                eye.position = SCNVector3(side*0.405,0.22,0.895)
+                eye.eulerAngles = SCNVector3(-0.21,side*0.42,side*0.12)
+                group.addChildNode(eye)
+            }
+            let mouth = UIBezierPath()
+            mouth.move(to:CGPoint(x:-36,y:9))
+            mouth.addQuadCurve(to:CGPoint(x:36,y:9),controlPoint:CGPoint(x:0,y:style == 1 ? -17 : 1))
+            let low:CGFloat = style == 1 ? -21 : -36
+            mouth.addCurve(to:CGPoint(x:-36,y:9),controlPoint1:CGPoint(x:26,y:low),controlPoint2:CGPoint(x:-26,y:low))
+            let lips = shape(mouth,brown,depth:8)
+            lips.position = SCNVector3(0,-0.295,0.942)
+            lips.eulerAngles.x = 0.32
+            group.addChildNode(lips)
+            if style != 1 {
+                let tongue = SCNSphere(radius:0.17)
+                material(tongue,UIColor(red:1,green:0.32,blue:0.32,alpha:1))
+                let tip = SCNNode(geometry:tongue)
+                tip.scale = SCNVector3(1,0.38,0.16)
+                tip.position = SCNVector3(0,-0.454,0.956)
+                tip.eulerAngles.x = 0.32
+                group.addChildNode(tip)
+            }
+        }
+        expression(mood)
     }
     private func updateMotion() {
         guard built else { return }
@@ -291,14 +302,11 @@ final class EGOrbitFace: UIView {
         render.isPlaying = active
         rig.removeAllActions()
         face.removeAllActions()
-        ring.removeAllActions()
-        ring.childNodes.first?.removeAllActions()
         rig.position = SCNVector3Zero
         rig.eulerAngles = SCNVector3Zero
         rig.scale = SCNVector3(1,1,1)
         face.eulerAngles = SCNVector3Zero
         face.scale = SCNVector3(1,1,1)
-        ring.eulerAngles = SCNVector3(0.43,0,0.28)
         guard active else { render.setNeedsDisplay(); return }
         func ease(_ action:SCNAction) -> SCNAction { action.timingMode = .easeInEaseOut; return action }
         let rise = ease(.moveBy(x:0,y:0.085,z:0,duration:1.85))
@@ -307,17 +315,9 @@ final class EGOrbitFace: UIView {
         face.runAction(.repeatForever(.sequence([breathe,ease(.scale(to:1,duration:1.85))])))
         let turn = ease(.rotateBy(x:0.07,y:0.19,z:-0.07,duration:2.4))
         face.runAction(.repeatForever(.sequence([turn,turn.reversed()])))
-        // The ring stays tilted while its satellite moves in the local ring plane.
-        if let moon = ring.childNodes.first {
-            moon.removeAllActions()
-            let revolution = SCNAction.customAction(duration:8) { node,elapsed in
-                let t = Float(elapsed) * Float.pi / 4
-                node.position = SCNVector3(1.43 * cos(t),0,1.43 * sin(t))
-            }
-            moon.runAction(.repeatForever(revolution))
-        }
     }
     @objc private func react() {
+        expression((mood+1)%3)
         guard running == true, !EGOrbit.reduce else { return }
         rig.runAction(.sequence([.scale(to:0.93,duration:0.07),.scale(to:1.105,duration:0.19),.scale(to:1,duration:0.24)]),forKey:"react")
     }
@@ -334,7 +334,8 @@ final class EGOrbitFace: UIView {
 }
 
 private struct EGFaceBadge:UIViewRepresentable {
-    func makeUIView(context:Context) -> EGOrbitFace { EGOrbitFace(frame:.zero) }
+    let mood:Int
+    func makeUIView(context:Context) -> EGOrbitFace { let badge = EGOrbitFace(frame:.zero); badge.expression(mood); return badge }
     func updateUIView(_ uiView:EGOrbitFace,context:Context) {}
 }
 private struct EGOrbitPress:ButtonStyle {
@@ -353,17 +354,22 @@ private struct EGOrbitIdentity:SwiftUI.View {
     let identity:String
     let minutes:Int
     var body: some SwiftUI.View {
-        VStack(spacing:12) {
-            EGFaceBadge().frame(height:106)
-            Text(premium ? "EyeGram Premium" : "EyeGram").font(.title).bold()
-            Text(identity).font(.subheadline).foregroundColor(.secondary)
-            Text("Сегодня в EyeGram · " + String(minutes) + " мин").font(.footnote)
+        VStack(alignment:.leading,spacing:15) {
+            HStack(spacing:10) {
+                EGFaceBadge(mood:premium ? 0 : 1).id(premium).frame(width:74,height:80)
+                VStack(alignment:.leading,spacing:5) {
+                    Text(premium ? "EyeGram Premium" : "EyeGram").font(.headline)
+                    Text(identity).font(.footnote).foregroundColor(Color(EGOrbit.muted))
+                    Text("Сегодня · " + String(minutes) + " мин").font(.footnote).foregroundColor(Color(EGOrbit.muted))
+                }.fixedSize(horizontal:false,vertical:true)
+            }
             Picker("Тема интерфейса",selection:$appearance) {
                 Text("Авто").tag(0)
                 Text("Светлая").tag(1)
                 Text("Тёмная").tag(2)
             }.pickerStyle(SegmentedPickerStyle())
-        }.padding(16).frame(maxWidth:.infinity).orbitSurface()
+        }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+         .background(Color(EGOrbit.surface)).cornerRadius(EGOrbit.radius)
     }
 }
 private struct EGOrbitAction:SwiftUI.View {
@@ -374,10 +380,10 @@ private struct EGOrbitAction:SwiftUI.View {
         Button(action:action) {
             HStack(spacing:8) {
                 if #available(iOS 14.0,*), busy { ProgressView().progressViewStyle(CircularProgressViewStyle(tint:.white)) }
-                else { Image(systemName:"sparkles") }
+                else { Image(systemName:"checkmark") }
                 Text(busy ? "Подождите…" : "Применить").font(.headline)
             }.frame(maxWidth:.infinity,minHeight:48).foregroundColor(.white)
-             .background(LinearGradient(gradient:Gradient(colors:[Color(red:0.07,green:0.31,blue:0.74),Color(red:0.33,green:0.19,blue:0.76)]),startPoint:.leading,endPoint:.trailing))
+             .background(Color(EGOrbit.primary))
              .clipShape(Capsule()).opacity(enabled || busy ? 1 : 0.55)
         }.buttonStyle(EGOrbitPress())
     }
@@ -385,20 +391,14 @@ private struct EGOrbitAction:SwiftUI.View {
 
 final class EGMenuHalo: UIView {
     private let mascot = EGOrbitFace(frame:.zero)
-    private let bloom = CAGradientLayer()
     override init(frame:CGRect) {
         super.init(frame:frame)
-        bloom.type = .radial
-        bloom.colors = [UIColor.systemBlue.withAlphaComponent(0.24).cgColor, UIColor.systemIndigo.withAlphaComponent(0).cgColor]
-        bloom.startPoint = CGPoint(x:0.5,y:0.5)
-        bloom.endPoint = CGPoint(x:1,y:1)
-        layer.addSublayer(bloom)
+        mascot.expression(2)
         addSubview(mascot)
     }
     required init?(coder:NSCoder) { return nil }
     override func layoutSubviews() {
         super.layoutSubviews()
-        bloom.frame = bounds
         mascot.frame = bounds
     }
 }
