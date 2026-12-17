@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +52,19 @@ jobs:
           xcrun --sdk iphoneos swiftc -frontend -parse -target arm64-apple-ios13.0 ../../upstream/Ghostgram/Features/Shared/Sources/Security/*.swift ../../upstream/Ghostgram/Features/Security/Sources/ChatLock/*.swift
           cd ../../upstream/submodules/TelegramUI/Sources
           xcrun --sdk iphoneos swiftc -frontend -parse -target arm64-apple-ios13.0 ChatController.swift ChatControllerNode.swift Chat/ChatControllerOpenMessageContextMenu.swift Chat/UpdateChatPresentationInterfaceState.swift Chat/Phantom*.swift Chat/ChatControllerOpenPeer.swift ../Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift ../../ChatListUI/Sources/ChatListController.swift
-      - name: Exercise UIKit, delayed dispatch, privacy and two local video exports
+      - name: Build isolated UIKit test app
+        timeout-minutes: 3
         working-directory: migration/telegram-ios
-        run: bash tests/phantom/smoke.sh
+        run: bash tests/phantom/smoke.sh build
+      - name: Choose an available iPhone
+        timeout-minutes: 1
+        run: |
+          xcrun simctl list devices available --json | python3 -c 'import json,sys; print("SIMULATOR_UDID=" + next(d["udid"] for r,ds in reversed(list(json.load(sys.stdin)["devices"].items())) if "iOS" in r for d in ds if d["name"].startswith("iPhone")))' >> "$GITHUB_ENV"
+      - name: Boot iOS simulator
+        timeout-minutes: 4
+        working-directory: migration/telegram-ios
+        run: bash tests/phantom/smoke.sh boot
+      - name: Exercise UIKit, delayed dispatch, privacy and two local video exports
+        timeout-minutes: 3
+        working-directory: migration/telegram-ios
+        run: bash tests/phantom/smoke.sh run
