@@ -86,8 +86,6 @@ final class PhantomSession: NSObject {
     private var send: Timer?
     private var night: Timer?
     private var wifi = false
-    private var locked = false
-    private var authenticating = false
     private var draft: DispatchWorkItem?
     private var lastDraft = ""
     var panel: UINavigationController?
@@ -102,24 +100,21 @@ final class PhantomSession: NSObject {
         cover.titleLabel?.numberOfLines = 0
         cover.titleLabel?.textAlignment = .center
         cover.accessibilityViewIsModal = true
-        cover.addTarget(self, action: #selector(unlockChat), for: .touchUpInside)
         cancel.layer.cornerRadius = 17
         cancel.backgroundColor = .secondarySystemBackground
         cancel.addTarget(self, action: #selector(stop), for: .touchUpInside)
     }
-    deinit { detach() }
+    deinit { if root != nil || !tokens.isEmpty { detach() } }
     func attach(_ root: UIView, host: UIView) {
         self.root = root
         self.host = host
         if tokens.isEmpty {
-            locked = store.flag("lock")
             for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, UIScreen.capturedDidChangeNotification] {
                 tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                     guard let self else { return }
                     let away = note.name == UIApplication.willResignActiveNotification || note.name == UIApplication.didEnterBackgroundNotification
                     if away { self.stop() }
                     if note.name == UIApplication.didEnterBackgroundNotification {
-                        self.locked = self.store.flag("lock")
                         self.panel?.dismiss(animated: false)
                         self.panel = nil
                     }
@@ -148,7 +143,6 @@ final class PhantomSession: NSObject {
         if store.flag("night") {
             night = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
         }
-        if !store.flag("lock") { locked = false }
         refresh()
     }
     func refresh(away: Bool = false) {
@@ -157,7 +151,7 @@ final class PhantomSession: NSObject {
         let captured = store.flag("capture") && UIScreen.main.isCaptured
         let mask = store.flag("alias") || (store.flag("wifi") && wifi) || (store.flag("night") && (hour >= 23 || hour < 7))
         let inactive = away || UIApplication.shared.applicationState != .active
-        let hidden = captured || locked || (inactive && (store.flag("switcher") || store.flag("lock") || panel != nil))
+        let hidden = captured || (inactive && (store.flag("switcher") || panel != nil))
         onMask?(hidden || mask)
         if captured {
             panel?.dismiss(animated: false)
@@ -169,21 +163,27 @@ final class PhantomSession: NSObject {
             let parent = inactive ? (root.window as UIView? ?? root) : root
             cover.frame = parent.bounds
             cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            cover.setTitle(inactive ? "•••" : (captured ? "Запись экрана\nПереписка скрыта" : "Чат закрыт\nНажмите для входа"), for: .normal)
+            cover.setTitle(inactive ? "•••" : "Запись экрана\nПереписка скрыта", for: .normal)
             parent.addSubview(cover)
         } else { cover.removeFromSuperview() }
     }
-    @objc private func unlockChat() {
-        guard locked, !authenticating, !(store.flag("capture") && UIScreen.main.isCaptured) else { return }
-        authorize { [weak self] in self?.locked = false; self?.refresh() }
+    func presenter() -> UIViewController? {
+        guard var controller = root?.window?.rootViewController else { return nil }
+        while let child = controller.presentedViewController {
+            if child.isBeingDismissed { return nil }
+            controller = child
+        }
+        return controller
     }
     func authorize(_ success: @escaping () -> Void) {
         let context = LAContext()
-        authenticating = true
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Подтвердите доступ к чату") { [weak self] ok, _ in
             DispatchQueue.main.async {
-                self?.authenticating = false
-                if ok { success() }
+                if ok { success() } else if let presenter = self?.presenter() {
+                    let alert = UIAlertController(title: "Доступ не подтверждён", message: "Подтвердите личность с помощью Face ID или кода устройства.", preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "ОК", style: .default))
+                    presenter.present(alert, animated: true)
+                }
             }
         }
     }
@@ -202,6 +202,7 @@ final class PhantomSession: NSObject {
         host = nil
         panel?.dismiss(animated: false)
         panel = nil
+        if store.flag("clean") { store.access(change: { $0.removeAll { $0.type == "Черновик" } }, completion: { _ in }) }
         onClose?()
     }
     @objc func stop() {
