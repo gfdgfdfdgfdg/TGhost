@@ -54,13 +54,14 @@ jobs:
       - name: Deploy existing Worker preserving variables
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
-        run: ./node_modules/.bin/wrangler deploy --config production.toml --keep-vars
+        run: ./node_modules/.bin/wrangler deploy --config production.toml --keep-vars --message "EyeGram 123 · b4024ff"
       - name: Verify live revision and authentication
         run: |
           host=https://eyegram-control.fun-pay-traikmen.workers.dev
           for i in {1..10}; do
-            if curl -fsS "$host/health" | jq -e '.ok and .service=="eyegram-control" and .identity_revision==121'; then
+            if curl -fsS "$host/health" | jq -e '.ok and .service=="eyegram-control" and .identity_revision==121 and .gifts_revision==120 and .admin_revision==119'; then
               test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$host/api/v2/gifts")" = 401
+              echo "EyeGram 123: health, protocol revisions and gifts auth verified"
               exit 0
             fi
             sleep 4
