@@ -1,9 +1,9 @@
-name: EyeGram 122 Orbit
+name: EyeGram 123 · Studio and Vault
 on:
   workflow_dispatch:
   push:
-    branches: [eyegram/ipa-122-orbit-fix]
-    paths: ['migration/telegram-ios/**', '.github/workflows/eyegram-ipa.yml']
+    branches: [design/eyegram-123]
+    paths: ['.github/workflows/eyegram-ipa.yml']
 permissions:
   contents: read
 jobs:
@@ -110,13 +110,13 @@ jobs:
           w9932W9bi4l2Mx1RhLvBksNqbfb63p4BL0Jsk/ni39L/sgewnhCLfU38
           -----END CERTIFICATE-----
           CERT
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build122-ARM64.ipa -out EyeGram122.ipa.cms "$RUNNER_TEMP/recipient.pem"
-          shasum -a 256 EyeGram122.ipa.cms
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -aes-256-cbc -binary -outform DER -in EyeGram-13.0-build123-ARM64.ipa -out EyeGram123.ipa.cms "$RUNNER_TEMP/recipient.pem"
+          shasum -a 256 EyeGram123.ipa.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: EyeGram122-encrypted
+          name: EyeGram123-encrypted
           path: |
-            migration/telegram-ios/artifacts/EyeGram122.ipa.cms
+            migration/telegram-ios/artifacts/EyeGram123.ipa.cms
             migration/telegram-ios/artifacts/SHA256.txt
           if-no-files-found: error
           retention-days: 7
