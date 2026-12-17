@@ -48,11 +48,20 @@ private final class EyeGramVault: UIViewController, WKNavigationDelegate {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         view.backgroundColor = UIColor(white:0.05,alpha:1)
         view.addSubview(web)
+        NotificationCenter.default.addObserver(self,selector:#selector(checkAccount),name:Notification.Name("EyeGram.BadgeChanged"),object:nil)
         guard let url = Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"Vault") else {
             web.loadHTMLString("<p style='color:white'>Отсутствуют ресурсы EyeGram</p>",baseURL:nil)
             return
         }
         web.loadFileURL(url,allowingReadAccessTo:url.deletingLastPathComponent())
+    }
+    @objc private func checkAccount() {
+        guard !EyeGramAccess.shared.isCurrent(account) else { return }
+        web.isHidden = true
+        web.stopLoading()
+        web.configuration.userContentController.removeScriptMessageHandler(forName:"vault")
+        web.evaluateJavaScript("document.body.replaceChildren()",completionHandler:nil)
+        dismiss(animated:false)
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -74,8 +83,9 @@ private final class EyeGramVault: UIViewController, WKNavigationDelegate {
             return
         }
         EyeGramAccess.shared.giftCall(account,body:body) { [weak self] value in
+            guard let owner = self, EyeGramAccess.shared.isCurrent(owner.account), !owner.web.isHidden else { return }
             let result = value ?? ["error":"network_error"]
-            if result["error"] == nil && ["wear","badge","transfer","remove","look","acceptSwap","daily","joinClan","leaveClan","createClan"].contains(action) {
+            if result["error"] == nil && ["pairWallet","disconnectWallet","wear","badge","transfer","remove","look","acceptSwap","daily","joinClan","leaveClan","createClan"].contains(action) {
                 NotificationCenter.default.post(name:Notification.Name("EyeGram.BadgeChanged"),object:nil)
             }
             guard let data = try? JSONSerialization.data(withJSONObject:result) else { return }
