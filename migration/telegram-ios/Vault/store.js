@@ -9,7 +9,15 @@ const badges=['','admin','moderator','developer','support','early','member'];
 const pending=new Map();
 let seq=0,version=0,tab='list',offset=0,wallet,selected,detail,busy=false,timer,delay,preview=0,moreBefore=0;
 const fmt=n=>n.toLocaleString('ru-RU'), ep=n=>fmt(n)+' EP';
-const btn=(a,t,cls='')=>'<button class="'+cls+'" data-a="'+a+'"'+(a==='back'?' aria-label="Закрыть"':a==='menu'?' aria-label="Действия"':'')+'>'+t+'</button>';
+const paths={
+ back:'M6 6l12 12M18 6 6 18',menu:'M5 12h.2M12 12h.2M19 12h.2',
+ search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+ filter:'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+ gift:'M4 12v8q0 1 1 1h14q1 0 1-1v-8M3 8h18v4H3zM12 8v13M12 8C1 8 6-4 12 8 18-4 23 8 12 8Z',
+ heart:'M12 21C-8 9 6-2 12 7c6-9 20 2 0 14Z'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'" style="stroke-width:'+(k==='menu'?3.5:1.75)+'"/></svg>';
+const btn=(a,t,cls='')=>'<button class="'+cls+'" data-a="'+a+'"'+(a==='back'?' aria-label="Закрыть"':a==='menu'?' aria-label="Действия"':'')+'>'+(a==='back'||a==='menu'?icon(a):t)+'</button>';
 const option=(s,i)=>'<option value="'+i+'">'+s+'</option>';
 const row=(k,v)=>'<tr><td>'+k+'</td><td>'+v+'</td></tr>';
 const pct=n=>'<b>'+n+'%</b>';
@@ -34,7 +42,7 @@ function api(body){
  });
 }
 function fail(err){
- notify(({invalid_choice:'Проверьте тег, название или выбранное действие.',invalid_action:'Для этой функции требуется сервер EyeGram 121.',gift_locked:'Проверьте права владельца и получателя.',stale_or_insufficient_funds:'Проверьте цену, остаток EP и доступность подарка.',not_found:'Подарок не найден.'})[err.message]||'Нет ответа. Обновите данные перед повтором.',false,'error');
+ notify(({pair_rejected:'Проверьте код и аккаунт. Подключить можно только пустой кошелёк.',main_device:'Награда доступна на основном устройстве.',invalid_choice:'Проверьте тег, название или выбранное действие.',invalid_action:'Для этой функции требуется сервер EyeGram 121.',gift_locked:'Проверьте права владельца и получателя.',stale_or_insufficient_funds:'Проверьте цену, остаток EP и доступность подарка.',not_found:'Подарок не найден.'})[err.message]||'Нет ответа. Обновите данные перед повтором.',false,'error');
 }
 function style(b,p,t=0){
  return '--base:'+colors[b]+';--pattern:url('+symbols[p]+'.png);--gem:'+grades[t];
@@ -50,12 +58,13 @@ function controls(){
  $('#sort').hidden=tab==='sets';
  $('#sort').querySelector('[value=rare]').disabled=catalog;
  if(catalog&&$('#sort').value==='rare')$('#sort').value='number';
- $('#options').innerHTML=tab==='sets'?'':'<input id="q" type="search" placeholder="Поиск по названию" aria-label="Поиск"><details><summary>Фильтры</summary><div class="filters">'+
+ $('#options').innerHTML=tab==='sets'?'':'<div class="search">'+icon('search')+'<input id="q" type="search" placeholder="Поиск по названию" aria-label="Поиск"></div><details><summary aria-label="Фильтры" title="Фильтры">'+icon('filter')+'</summary><div class="filters">'+
  select('c','Коллекция',wallet.collections)+select('state','Доступность',catalog?['Открытые','Закрытые']:['В продаже','Не продаются'])+
  number('min','От EP')+number('max','До EP')+
  (catalog?'':select('model','Модель',wallet.models)+select('ground','Фон',wallet.grounds)+select('motif','Узор',wallet.motifs)+select('tier','Редкость',wallet.tiers)+number('serial','Серийный номер')+number('seller','Продавец EyeGram'))+btn('reset','Сбросить')+'</div></details>';
  if(tab==='mine')$('#options').insertAdjacentHTML('beforeend','<p>Мой номер EyeGram · №'+wallet.uid+'</p>');
  if(tab==='mine'&&wallet.owner)$('#options').insertAdjacentHTML('beforeend','<label>Бейдж владельца <select id="badge">'+['Авто','Админ','Модератор','Разработчик','Поддержка','Ранний участник','Участник'].map(option).join('')+'</select></label>');
+ if(tab==='mine'&&wallet.pairing)$('#options').insertAdjacentHTML('beforeend',btn('devices',wallet.paired?'Кошелёк подключён':'Другие устройства'));
  if($('#badge'))$('#badge').value=Math.max(0,badges.indexOf(wallet.badge));
 }
 function filters(){
@@ -101,11 +110,12 @@ async function refresh(){
  }
  try{
  const f=filters(),sort=$('#sort').value;
+ $('#options summary')?.classList.toggle('used',Object.keys(f).some(k=>k!=='q'));
  const {rows,total}=tab==='list'?catalog(f,sort):await api({action:tab,filters:f,sort,offset});
  if(ticket!==version)return;
  if(!rows.length&&offset){offset=0;return refresh();}
  $('#count').textContent=total?'Найдено '+fmt(total):'Ничего не найдено';
- $('#grid').innerHTML=rows.length?rows.map(card).join(''):'<p class="empty">'+(tab==='mine'?'Здесь появятся ваши подарки. Попробуйте выбрать подарок в магазине.':'Измените запрос или выберите другие фильтры.')+'</p>';
+ $('#grid').innerHTML=rows.length?rows.map(card).join(''):'<p class="empty">'+icon('gift')+(tab==='mine'?'Здесь появятся ваши подарки. Попробуйте выбрать подарок в магазине.':'Измените запрос или выберите другие фильтры.')+'</p>';
  $('#pages').innerHTML=(offset?btn('prev','Назад'):'')+btn('reload','Обновить')+(offset+24<total?btn('next','Далее'):'');
  }catch(e){if(version===ticket){fail(e);$('#count').textContent='Ошибка загрузки';$('#pages').innerHTML=btn('reload','Повторить');}}
  finally{if(version===ticket)$('#grid').setAttribute('aria-busy','false');}
@@ -114,15 +124,10 @@ async function load(){
  wallet=await api({action:'list'});
  $('#balance').textContent=ep(wallet.balance);
  const entry=$('[data-a="hub"]');
- if(entry&&wallet.identityRevision!==121)entry.textContent='Universe · ожидает обновления сервера';
+ if(entry)entry.hidden=wallet.identityRevision!==121;
 }
 async function start(initial=0){
  $('#grid').setAttribute('aria-busy','true');
- const grain=document.createElement('canvas');grain.width=grain.height=96;
- const ctx=grain.getContext('2d'),noise=ctx.createImageData(96,96);
- for(let i=0;i<noise.data.length;i+=4)noise.data[i+3]=Math.floor(Math.random()*255);
- ctx.putImageData(noise,0,0);
- document.documentElement.style.setProperty('--grain','url('+grain.toDataURL()+')');
  try{await load();controls();await refresh();if(initial<0)await hub('hub',{},-initial);else if(initial)await openGift(initial);}
  catch(e){$('#grid').setAttribute('aria-busy','false');fail(e);$('#pages').innerHTML=btn('restart','Обновить');}
 }
@@ -134,7 +139,15 @@ async function openGift(n){
  const data=await api({action:'detail',serial:n});
  show(wallet.items[data.item.id-1],data.item,data.history);
 }
+let origin,transition;
+function motion(el,frames,duration){
+ if(!el?.animate||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
+ return el.animate(frames,{duration,easing:'cubic-bezier(.2,.82,.22,1)'});
+}
 function show(g,r=null,log=[]){
+ const opening=$('#veil').hidden;
+ if(opening)origin=$('[data-a="'+(r?'detail:'+r.serial:'show:'+g.id)+'"] img')?.getBoundingClientRect();
+ const previous=$('.object img')?.src;
  selected=g;detail=r;
  const m=r?.model??preview,b=r?.ground??[14,2,5,7,6][g.c],p=r?.motif??g.c;
  const mine=r?.holder===wallet.uid,price=r?.price;
@@ -142,16 +155,16 @@ function show(g,r=null,log=[]){
  const info=r?row('Владелец','EyeGram №'+r.holder)+row('Модель',wallet.models[m]+' '+pct(r.chances[0]))+
  row('Узор',wallet.motifs[p]+' '+pct(r.chances[2]))+row('Фон',wallet.grounds[b]+' '+pct(r.chances[1]))+
  row('Редкость',wallet.tiers[r.tier])+row('Выпущен',new Date(r.created*1000).toLocaleDateString('ru-RU')):
- row('Модели',wallet.models.map((name,i)=>name+' '+pct(g.weights[0][i])).join(' · '))+row('Доступ',gates[g.gate]);
+ row('Модели',wallet.models.map((name,i)=>'<span class="model">'+name+pct(g.weights[0][i])+'</span>').join(''))+row('Доступ',gates[g.gate]);
  let actions='';
  if(!r){
- actions+=btn('variant','Показать '+wallet.models[1-m]);
+ actions+=btn('variant',wallet.models[1-m]);
  if(available(g,m))actions+=btn('mint',g.cost?'Купить за '+ep(g.cost):'Получить','primary');
  if(g.serial)actions+=btn('detail:'+g.serial,'Мой экземпляр');
  }else if(mine){
  if(g.allowed){
  actions+=wallet.gift?.serial===r.serial?btn('remove','Убрать из профиля'):btn('wear','В профиль','primary');
- actions+=price?(r.auction?'':btn('reprice','Изменить цену'))+btn('cancel','Снять с продажи'):(wallet.identityRevision===121?btn('auction','Аукцион ↓'):'')+btn('sell','Выставить на продажу')+btn('transfer','Передать');
+ actions+=price?(r.auction?'':btn('reprice','Изменить цену'))+btn('cancel','Снять с продажи'):(wallet.identityRevision===121?btn('auction','Аукцион'):'')+btn('sell','Выставить на продажу')+btn('transfer','Передать');
  }
  }else if(price&&g.allowed)actions+=btn('buy','Купить за '+ep(price),'primary');
  $('#veil').hidden=false;document.body.style.overflow='hidden';
@@ -163,8 +176,29 @@ function show(g,r=null,log=[]){
  (r?prices(log)+'<details><summary>История операций</summary><div id="log">'+renderHistory(log)+'</div></details>':'')+'</section>';
  moreBefore=log[log.length-1]?.rev;
  $('article').scrollTop=0;
+ const variant=$('[data-a=variant]');
+ if(variant)variant.setAttribute('aria-label','Показать модель '+wallet.models[1-m]);
+ const img=$('.object img');
+ if(opening){
+  transition=motion($('article'),[{opacity:0,transform:'translateY(24px)'},{opacity:1,transform:'none'}],280);
+  const target=img.getBoundingClientRect();
+  if(origin?.width&&target.width&&origin.bottom>0&&origin.top<innerHeight){
+   const dx=origin.left-target.left+(origin.width-target.width)/2,dy=origin.top-target.top+(origin.height-target.height)/2;
+   motion(img,[{transform:'translate('+dx+'px,'+dy+'px) scale('+origin.width/target.width+')'},{transform:'none'}],480);
+  }
+ }else if(previous!==img.src){
+  motion(img,[{opacity:.15,transform:'rotateY(-34deg) scale(.93)'},{transform:'rotateY(4deg) scale(1.02)',offset:.7},{opacity:1,transform:'none'}],420);
+  variant?.focus({preventScroll:true});
+ }
+}
+async function dismissSheet(){
+ transition?.cancel();
+ const end=motion($('article'),[{opacity:1,transform:'none'},{opacity:0,transform:'translateY(36px)'}],180);
+ if(end)await end.finished.catch(()=>{});
+ hide();
 }
 function hide(){silence();
+ origin=null; $('article').replaceChildren();
  $('#veil').hidden=true;$('#confirm').hidden=true;document.body.style.overflow='';
 }
 let intent;
@@ -234,12 +268,12 @@ async function hub(action='hub',data={},focus=0){
  const choices=(key,values,v)=>'<select id="'+key+'">'+values.map((t,i)=>'<option value="'+i+'" '+(i===v?'selected':'')+'>'+t+'</option>').join('')+'</select>';
  const group=(title,body)=>'<details><summary>'+title+'</summary>'+body+'</details>';
  const tile=x=>'<div class="art sample" style="'+style(x.theme,x.theme%10)+'"><b>'+esc(x.tag)+' '+esc(x.title||'EyeGram')+'</b><p>'+tracks[x.track]+'</p>'+
- btn('listen:'+x.track,'Слушать')+btn('copylook:'+x.uid,'Примерить')+(x.uid!==m.id?btn((x.liked?'unstar:':'star:')+x.uid,'♥ '+x.stars):'')+btn('seller:'+x.uid,'Витрина')+'</div>';
+ btn('listen:'+x.track,'Слушать')+btn('copylook:'+x.uid,'Примерить')+(x.uid!==m.id?btn((x.liked?'unstar:':'star:')+x.uid,icon('heart')+' '+x.stars):'')+btn('seller:'+x.uid,'Витрина')+'</div>';
  $('#veil').hidden=false;document.body.style.overflow='hidden';
  $('article').innerHTML='<section class="info society"><div class="line"><strong>EyeGram Universe</strong>'+btn('back','×')+'</div>'+
  (artist?tile(artist):'')+
  '<h2>'+m.rank+' · '+m.level+'</h2><p>С '+esc(m.created_at.slice(0,10))+' · '+m.owned+' подарков · '+m.days+' дней с наградой</p><p>'+m.achievements.join(' · ')+'</p>'+
- (d.claimed?'Награда получена':btn('daily','Забрать 20 EP и уровень','primary'))+
+ (wallet.paired?'Награда доступна на основном устройстве':d.claimed?'Награда получена':btn('daily','Забрать 20 EP и уровень','primary'))+
  '<p>По уровню за день с наградой и за каждый из первых 20 подарков в наличии.</p>'+
  '<canvas id="wave" width="320" height="42"></canvas><div class="line">'+btn('listen:0','Стоп')+'<input aria-label="Частота фильтра" type="range" min="120" max="4800" id="tone" value="1200"></div>'+
  btn('offers','Предложения обмена')+
@@ -261,6 +295,15 @@ function prices(log){
  if(!sales.length)return '';
  const high=Math.max(...sales.map(x=>x.amount));
  return '<h4>Продажи · EP</h4>'+sales.map(x=>'<div class="line"><small>'+new Date(x.stamp*1000).toLocaleDateString('ru-RU')+'</small><meter min="0" max="'+high+'" value="'+x.amount+'"></meter>'+ep(x.amount)+'</div>').join('');
+}
+function devices(){
+ $('#veil').hidden=false;document.body.style.overflow='hidden';
+ $('article').innerHTML='<section class="info"><div class="line"><strong>Устройства</strong>'+btn('back','')+'</div>'+
+ (wallet.paired?'<p>Подключён кошелёк №'+wallet.uid+'. Отключение вернёт исходный кошелёк этого устройства.</p>':
+ '<p>Для нового устройства с тем же аккаунтом Telegram создайте одноразовый код на основном устройстве и введите его на новом. Нужен пустой кошелёк.</p>'+
+ '<p>Код действует 5 минут и даёт доступ к вашим EP и передаче подарков. Никому его не отправляйте.</p>'+
+ '<label>Одноразовый код<input id="pairCode" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="32"></label><div class="actions">'+btn('issueWallet','Создать код')+btn('pairWallet','Подключить','primary')+'</div>')+
+ '<div class="actions">'+btn('disconnectWallet',wallet.paired?'Отключить это устройство':'Отозвать код и отключить другие устройства')+'</div></section>';
 }
 async function act(a,title){
  const [key,arg]=a.split(':'),n=Number(arg);
@@ -286,7 +329,18 @@ async function act(a,title){
  case 'close':case 'share':
  window.webkit.messageHandlers.vault.postMessage({seq:0,body:{action:key,text:key==='share'?'EyeGram · '+selected.name+(detail?' '+serial(detail.serial)+' · '+wallet.models[detail.model]+' · '+wallet.grounds[detail.ground]+' · '+wallet.motifs[detail.motif]:''):''}});return;
  case 'restart':return start();
- case 'back':return hide();
+ case 'back':return dismissSheet();
+ case 'devices':return devices();
+ case 'issueWallet':{
+  const {code}=await api({action:key});
+  const box=$('#pairCode');box.readOnly=true;box.value=code;box.focus();box.select();
+  $('[data-a=pairWallet]').hidden=true;
+  setTimeout(()=>{if(box.isConnected&&box.value===code)devices();},300000);return;
+ }
+ case 'disconnectWallet':case 'pairWallet':{
+  await api({action:key,...(key==='pairWallet'?{code:$('#pairCode').value.trim().toLowerCase()}:{})});
+  hide();await load();controls();await refresh();notify(key==='pairWallet'?'Кошелёк подключён':'Подключение отключено');return;
+ }
  case 'menu':$('#menu').hidden=!$('#menu').hidden;return;
  case 'detail':return openGift(n);
  case 'variant':preview=1-preview;return show(selected);
@@ -332,10 +386,13 @@ async function guarded(fn){
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');
- if(b)guarded(()=>act(b.dataset.a,b.textContent));
- else if(!busy&&e.target===$('#veil'))hide();
+ if(b&&!busy){
+  b.setAttribute('aria-busy','true');
+  guarded(()=>act(b.dataset.a,b.textContent)).finally(()=>b.removeAttribute('aria-busy'));
+ }
+ else if(!busy&&e.target===$('#veil'))guarded(dismissSheet);
 });
-document.addEventListener('keydown',e=>{if(!busy&&e.key==='Escape'){if(!$('#confirm').hidden)$('#confirm').hidden=true;else hide();}});
+document.addEventListener('keydown',e=>{if(!busy&&e.key==='Escape'){if(!$('#confirm').hidden)$('#confirm').hidden=true;else if(!$('#veil').hidden)guarded(dismissSheet);}});
 document.addEventListener('input',e=>{
  if(e.target.matches('#options input')){clearTimeout(delay);delay=setTimeout(()=>{offset=0;refresh();},245);}
 });
@@ -375,12 +432,30 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();items[e.shiftKey?items.length-1:0].focus();
  }
 });
+// Pull the top of a sheet to dismiss. Keep vertical scrolling native elsewhere.
+let drag;
+document.addEventListener('pointerdown',e=>{
+ if(busy||!e.isPrimary||!e.target.closest('.hero')||e.target.closest('button')||$('article').scrollTop>0)return;
+ const sheet=$('article'); if(!sheet.setPointerCapture)return;
+ sheet.setPointerCapture(e.pointerId); drag={id:e.pointerId,y:e.clientY,sheet};
+});
+document.addEventListener('pointermove',e=>{
+ if(!drag||drag.id!==e.pointerId||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
+ drag.sheet.style.transform='translateY('+Math.max(0,e.clientY-drag.y)*.65+'px)';
+});
+for(const event of ['pointerup','pointercancel'])document.addEventListener(event,e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ const {sheet,y}=drag;drag=null;
+ const transform=sheet.style.transform;sheet.style.transform='';
+ if(event==='pointerup'&&e.clientY-y>92&&!busy)guarded(dismissSheet);
+ else if(transform)motion(sheet,[{transform},{transform:'none'}],220);
+});
 if(window.matchMedia){
  const still=window.matchMedia('(prefers-reduced-motion: reduce)');
  let frame=0,area=null;
  document.addEventListener('pointermove',ev=>{
   if(still.matches||ev.pointerType==='touch'||frame)return;
-  const panel=ev.target.closest('.universe,.card.edition,.hero');
+  const panel=ev.target.closest('.card,.hero');
   if(!panel)return;
   frame=requestAnimationFrame(()=>{
    frame=0;
