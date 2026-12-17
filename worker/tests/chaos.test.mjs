@@ -185,6 +185,8 @@ test('wallet: same Telegram claim alone is insufficient, pair once, reconnect, r
  assert.equal((await gift(b,'mint',mint)).json.serial,serial);
  assert.equal((await gift(a,'list')).json.balance,925);
  assert.equal((await gift(a,'disconnectWallet')).status,200);
+ assert.equal((await gift(b,'mint',{...mint,walletId:a.user.id})).status,409);
+ assert.equal((await gift(b,'list')).json.balance,1000);
  assert.equal((await gift(b,'mine')).json.total,0);
  const fresh=(await gift(a,'issueWallet')).json.code;
  env.DB.sql.exec('UPDATE eg_wallet_codes SET expires=0');
@@ -192,4 +194,18 @@ test('wallet: same Telegram claim alone is insufficient, pair once, reconnect, r
  const reverse=(await gift(b,'issueWallet')).json.code;
  assert.equal((await gift(a,'pairWallet',{code:reverse})).status,403);
  assert.deepEqual((await gift(a,'mine')).json.rows,[asset]);
+});
+
+test('role changes permanently revoke outstanding wallet delegates and codes',async()=>{
+ const env=setup(),a=await enroll(env),b=await enroll(env),c=await enroll(env);
+ const gift=(u,action,args={})=>call(env,'/api/v2/gifts',{token:u.key,method:'POST',body:{action,...args}});
+ const code=(await gift(a,'issueWallet')).json.code;
+ assert.equal((await gift(b,'pairWallet',{code})).status,200);
+ const other=(await gift(a,'issueWallet')).json.code;
+ env.DB.sql.prepare("UPDATE users SET role='admin' WHERE id=?").run(a.user.id);
+ assert.equal((await gift(b,'list')).json.uid,b.user.id);
+ assert.equal((await gift(a,'issueWallet')).status,403);
+ env.DB.sql.prepare("UPDATE users SET role='user' WHERE id=?").run(a.user.id);
+ assert.equal((await gift(c,'pairWallet',{code:other})).status,403);
+ assert.equal((await gift(b,'list')).json.uid,b.user.id);
 });
