@@ -54,7 +54,7 @@ jobs:
       - name: Deploy existing Worker preserving variables
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
-        run: ./node_modules/.bin/wrangler deploy --config production.toml --keep-vars --message "EyeGram 123 · b4024ff"
+        run: ./node_modules/.bin/wrangler deploy --config production.toml --keep-vars
       - name: Verify live revision and authentication
         run: |
           host=https://eyegram-control.fun-pay-traikmen.workers.dev
