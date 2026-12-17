@@ -847,6 +847,10 @@ async function swap(env,user,policy,b) {
  return ok?json({ok:true}):fail();
 }
 const socialDDL=[
+ "CREATE TABLE IF NOT EXISTS eg_wallet_codes(source INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,digest TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL)",
+ "CREATE TABLE IF NOT EXISTS eg_wallet_links(member INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,source INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,CHECK(member<>source))",
+ "CREATE INDEX IF NOT EXISTS eg_wallet_source ON eg_wallet_links(source)",
+ "CREATE TRIGGER IF NOT EXISTS eg_wallet_consume AFTER INSERT ON eg_wallet_links BEGIN DELETE FROM eg_wallet_codes WHERE source IN (new.source,new.member); END",
  "CREATE TABLE IF NOT EXISTS eg_dutch(serial INTEGER PRIMARY KEY REFERENCES eg_assets(serial),start INTEGER NOT NULL,opened INTEGER NOT NULL DEFAULT(unixepoch()))",
  "CREATE TRIGGER IF NOT EXISTS eg_dutch_open AFTER INSERT ON eg_dutch BEGIN UPDATE eg_assets SET price=new.start,rev=rev+1,changed=unixepoch() WHERE serial=new.serial; END",
  "CREATE TRIGGER IF NOT EXISTS eg_dutch_close AFTER UPDATE ON eg_assets WHEN new.price IS NULL BEGIN DELETE FROM eg_dutch WHERE serial=new.serial; END",
@@ -924,13 +928,15 @@ function renderAsset(row){
  return {...data,id:gift,...attributes(g,row.model,row.ground,row.motif)};
 }
 async function wornGift(env,user,policy){
- const row=await env.DB.prepare('SELECT a.serial,a.gift,a.model,a.ground,a.motif FROM eg_display d JOIN eg_assets a ON a.serial=d.serial AND a.holder=d.user_id WHERE d.user_id=?').bind(user.id).first();
+ const wallet=await walletFor(env,user);
+ const rights=wallet&&wallet.id!==user.id?await policyForUser(env,wallet):policy;
+ const row=await env.DB.prepare('SELECT a.serial,a.gift,a.model,a.ground,a.motif FROM eg_display d JOIN eg_assets a ON a.serial=d.serial AND a.holder=d.user_id WHERE d.user_id=?').bind(wallet?.id??-1).first();
  const result={};
  if(ownsPanel(user,env)){
  const pin=await env.DB.prepare('SELECT emblem FROM eg_pins WHERE user_id=?').bind(user.id).first();
  if(pin?.emblem)result.badge=pin.emblem;
  }
- if(row&&allowsGift(gifts[row.gift-1],user,policy,env)) result.gift=renderAsset(row);
+ if(row&&wallet&&allowsGift(gifts[row.gift-1],wallet,rights,env)) result.gift=renderAsset(row);
  const look=await env.DB.prepare('SELECT l.uid,l.title,l.theme,l.track,m.tag FROM eg_look l LEFT JOIN eg_member m ON m.uid=l.uid WHERE l.uid=? AND l.public=1').bind(user.id).first();
  if(look){
    const info=await identity(env.DB,user.id);
@@ -965,7 +971,7 @@ async function browse(db,uid,body){
  const {total}=await db.prepare('SELECT COUNT(*) total FROM eg_assets WHERE '+where).bind(...args).first();
  return json({rows:results.map(renderAsset),total});
 }
-async function trade(env,user,policy,owner,body,action){
+async function trade(env,user,policy,owner,body,action,paired=false){
  const db=env.DB,uid=user.id,serial=body.serial,rev=body.rev;
  const conflict=()=>json({error:'stale_or_insufficient_funds'},409);
  const denied=()=>json({error:'gift_locked'},403);
@@ -1042,12 +1048,57 @@ async function trade(env,user,policy,owner,body,action){
  const {results}=await db.prepare('SELECT CAST((gift-1)/10 AS INTEGER) c,count(*) n FROM eg_assets GROUP BY 1').all();
  const owned=await db.prepare('SELECT gift,MIN(serial) serial FROM eg_assets WHERE holder=? GROUP BY gift').bind(uid).all();
  const claims=await db.prepare("SELECT nonce FROM eg_assets WHERE origin=? AND paid=0").bind(uid).all();
- return json({owner,uid,balance,identityRevision:121,claims:claims.results.map(x=>x.nonce),collections,grounds,motifs,models,tiers,supply,
+ return json({owner,uid,balance,paired,pairing:!owner&&user.role==='user'&&!!user.reported_telegram_id,identityRevision:121,claims:claims.results.map(x=>x.nonce),collections,grounds,motifs,models,tiers,supply,
  counts:collections.map((_,c)=>results.find(r=>r.c===c)?.n||0),
  items:gifts.map(g=>({...g,cost:owner?0:g.cost,serial:owned.results.find(r=>r.gift===g.id)?.serial||0,allowed:allowsGift(g,user,policy,env)})),
  badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
 }
 
+// Pair a wallet only. Installation ownership, Telegram verification, roles,
+// sessions, Universe identity and access policy are never reassigned here.
+async function walletFor(env,u) {
+  const account=await env.DB.prepare(`SELECT s.* FROM eg_wallet_links l JOIN users s ON s.id=l.source
+    WHERE l.member=?`).bind(u.id).first();
+  if(!account)return u;
+  if(u.role!=='user'||account.role!=='user'||account.linked_to||ownsPanel(account,env)||
+    !account.reported_telegram_id||u.reported_telegram_id!==account.reported_telegram_id||
+    effectiveStatus(account)!=='active'||(await policyForUser(env,account)).blocked)return null;
+  return account;
+}
+async function pairWallet(env,user,body) {
+  const db=env.DB;
+  const deny=()=>json({error:'pair_rejected'},403);
+  if(user.role!=='user'||user.linked_to||!user.reported_telegram_id||ownsPanel(user,env))return deny();
+  if(body.action==='disconnectWallet'){
+    await db.batch([db.prepare('DELETE FROM eg_wallet_codes WHERE source=?').bind(user.id),
+      db.prepare('DELETE FROM eg_wallet_links WHERE source=? OR member=?').bind(user.id,user.id)]);
+    return json({ok:true});
+  }
+  if(await db.prepare('SELECT 1 FROM eg_wallet_links WHERE member=?').bind(user.id).first())return deny();
+  if(body.action==='issueWallet'){
+    const code=crypto.randomUUID().replaceAll('-','');
+    await db.prepare(`INSERT INTO eg_wallet_codes(source,digest,expires) VALUES(?,?,unixepoch()+300)
+      ON CONFLICT(source) DO UPDATE SET digest=excluded.digest,expires=excluded.expires`).bind(user.id,await sha256(code)).run();
+    return json({code},200,{'Cache-Control':'private, no-store'});
+  }
+  if(typeof body.code!=='string'||!/^[a-f0-9]{32}$/.test(body.code))return deny();
+  const hash=await sha256(body.code);
+  const source=await db.prepare(`SELECT s.* FROM users s JOIN eg_wallet_codes c ON c.source=s.id
+    WHERE c.digest=? AND c.expires>unixepoch()`).bind(hash).first();
+  if(!source||source.id===user.id||source.reported_telegram_id!==user.reported_telegram_id||
+    source.role!=='user'||source.linked_to||ownsPanel(source,env)||effectiveStatus(source)!=='active'||
+    (await policyForUser(env,source)).blocked)return deny();
+  // Consume in the same statement via trigger. Never hide an existing collection or wallet history.
+  const row=await db.prepare(`INSERT OR IGNORE INTO eg_wallet_links(member,source)
+    SELECT ?,c.source FROM eg_wallet_codes c JOIN users u ON u.id=c.source
+    WHERE c.digest=? AND c.expires>unixepoch() AND u.role='user' AND u.status='active'
+      AND u.linked_to IS NULL AND u.reported_telegram_id=?
+      AND NOT EXISTS(SELECT 1 FROM eg_wallet_links WHERE source=? OR member=c.source)
+      AND NOT EXISTS(SELECT 1 FROM eg_events WHERE sender=? OR recipient=?)
+      AND NOT EXISTS(SELECT 1 FROM eg_daily WHERE uid=?)
+    RETURNING source`).bind(user.id,hash,user.reported_telegram_id,user.id,user.id,user.id,user.id).first();
+  return row?json({ok:true}):deny();
+}
 async function giftAction(request,env){
   const token=bearer(request);
   if(!/^[a-f0-9]{64}$/i.test(token||'')) return json({error:'unauthorized'},401);
@@ -1058,10 +1109,18 @@ async function giftAction(request,env){
   if(policy.blocked||effectiveStatus(user)!=='active') return json({error:'access_denied'},403);
   const owner=ownsPanel(user,env),body=await readJson(request);
   const action=body.action||'list';
+  if(['issueWallet','pairWallet','disconnectWallet'].includes(action))return pairWallet(env,user,body);
+  const wallet=await walletFor(env,user);
+  if(!wallet)return json({error:'pair_rejected'},403);
+  const paired=wallet.id!==user.id;
+  const rights=paired?await policyForUser(env,wallet):policy;
   if(action==='current')return json({badge:displayBadge(user,policy),...await wornGift(env,user,policy)});
-  if(['offerSwap','acceptSwap','decline','offers'].includes(action))return swap(env,user,policy,body);
-  if(body.section==='identity')return society(env.DB,user,body);
-  return trade(env,user,policy,owner,body,action);
+  if(['offerSwap','acceptSwap','decline','offers'].includes(action))return swap(env,wallet,rights,body);
+  if(body.section==='identity'){
+    if(paired&&body.action==='daily')return json({error:'main_device'},403);
+    return society(env.DB,user,body);
+  }
+  return trade(env,wallet,rights,owner&&!paired,body,action,paired);
 }
 
 // Activity is separate from the access heartbeat and audit log.
