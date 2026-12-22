@@ -1,0 +1,9 @@
+/tdesktop/
+/ThirdParty/
+/Libraries/
+/qa-wallet/
+/submodules.log
+/*.log
+/*.index
+/*.index.lock
+/verify-*/

@@ -1,0 +1,33 @@
+<Project>
+  <!-- Keep this outside the generated tree so CMake regeneration preserves it. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'
+      and '$(MSBuildProjectExtension)' == '.vcxproj'
+      and $(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)tdesktop\out\'))
+      and '$(EYEGRAM_WITH_PDB)' != '1'">
+    <EyeGramSkipPdb>true</EyeGramSkipPdb>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(EyeGramSkipPdb)' == 'true'">
+    <ClCompile>
+      <DebugInformationFormat>None</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <AdditionalOptions>%(AdditionalOptions) /DEBUG:NONE</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <!-- Two stale zero-byte objects in td_ui cannot be overwritten (C1083).
+       Keep the other objects and the precompiled header in place. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'td_ui'
+      and '$(Configuration)' == 'Debug'
+      and $(MSBuildProjectFullPath.StartsWith('$(MSBuildThisFileDirectory)tdesktop\out\'))">
+    <ClCompile Update="$(MSBuildThisFileDirectory)tdesktop\Telegram\SourceFiles\payments\ui\payments_panel.cpp;$(MSBuildThisFileDirectory)tdesktop\Telegram\SourceFiles\payments\ui\payments_reaction_box.cpp">
+      <ObjectFileName>$(IntDir)eyegram_%(ClCompile.Filename).obj</ObjectFileName>
+      <MultiProcessorCompilation>false</MultiProcessorCompilation>
+    </ClCompile>
+  </ItemGroup>
+  <Target Name="EyeGramReportPdbMode" BeforeTargets="PrepareForBuild"
+          Condition="'$(EyeGramSkipPdb)' == 'true' and '$(MSBuildProjectName)' == 'codegen_lang'">
+    <Message Importance="high" Text="EyeGram: Debug build without PDB files (codegen_lang)" />
+  </Target>
+</Project>
