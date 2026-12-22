@@ -1,0 +1,55 @@
+name: Publish EyeGram website
+on:
+  push:
+    branches: [eyegram/web]
+    paths: ['website/**', '.github/workflows/eyegram-web.yml']
+permissions:
+  contents: read
+concurrency: eyegram-web-production
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: website
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check static files
+        run: |
+          cd dist
+          sha256sum --check ../SHA256SUMS
+          test "$(find . -type f | wc -l)" = "$(wc -l < ../SHA256SUMS)"
+      - name: Install Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit wrangler@4.117.0
+      - name: Publish static files to a separate Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ff1b38973f898c8e3940bd97edf2723b
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers"
+          scripts="$(curl --fail-with-body -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/scripts")"
+          jq -e '.success == true and (.result | type == "array")' <<<"$scripts" >/dev/null
+          if jq -e '.result[] | select(.id == "eyegram")' <<<"$scripts" >/dev/null; then
+            curl -fsS https://eyegram.fun-pay-traikmen.workers.dev/ | grep -F 't.me/athihuedox' >/dev/null || { echo "Worker name already in use"; exit 1; }
+          fi
+          "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy --config wrangler.toml
+      - name: Check live page
+        run: |
+          for i in {1..15}; do
+            if curl -fsS "https://eyegram.fun-pay-traikmen.workers.dev/?version=$GITHUB_SHA" -o "$RUNNER_TEMP/home" && cmp -s dist/index.html "$RUNNER_TEMP/home"; then
+              echo 'https://eyegram.fun-pay-traikmen.workers.dev' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1

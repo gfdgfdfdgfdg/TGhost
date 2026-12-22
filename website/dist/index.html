@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#03060d">
+<title>EyeGram — Telegram с режимом призрака и живыми профилями</title>
+<meta name="description" content="Откройте возможности EyeGram для iOS. Режим призрака, анимация профиля и коллекционные подарки. Версия для Windows скоро выйдет.">
+<meta property="og:image" content="assets/lens.webp">
+<meta property="og:title" content="EyeGram — клиент Telegram для iOS">
+<link rel="icon" href="assets/eye.svg">
+<link rel="preload" href="assets/lens.webp" as="image" fetchpriority="high">
+<link rel="preload" href="assets/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="showcase.css">
+<script defer src="atmosphere.js"></script>
+<script defer src="scene.js"></script>
+<script defer src="main.js"></script>
+<script defer src="showcase.js"></script>
+</head>
+<body>
+<header>
+<div class="bar">
+<a class="wordmark" href="#overview" aria-label="EyeGram, на главную"><img src="assets/eye.svg" width="44" height="32" alt="">EyeGram</a>
+<nav id="links" aria-label="Разделы сайта">
+<a href="#overview" aria-current="location">Обзор</a>
+<a href="#features">Возможности</a>
+<a href="#gifts">Подарки</a>
+<a href="#faq">Вопросы</a>
+</nav>
+<div class="right"><a class="contact frost" href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.8 3.4c.56.38.52 1.17.34 2.3l-2.8 14.14c-.26 1.31-1.1 1.58-2.19.93L10.51 16c-.8-.59-.83-1.02-.17-1.66l7.06-6.46c.44-.43.13-.8-.45-.43L7.89 13.2c-.71.44-1.3.48-2.08.26L1.7 12.2c-1.22-.39-1.12-1.24.29-1.81L19.8 3.52c.77-.3 1.59-.39 2-.12Z"/></svg><span>Разработчик</span></a>
+<button class="menu frost" aria-expanded="false" aria-label="Меню" aria-controls="links"><i></i><i></i></button></div>
+</div>
+</header>
+<main>
+<section id="overview" class="hero" aria-labelledby="headline">
+<div class="sky" aria-hidden="true">
+<div class="bank far"></div><div class="bank"></div><div class="bank front"></div><div class="scene"><img class="sky-image" src="assets/lens.webp" alt="" fetchpriority="high"><canvas id="glass"></canvas></div>
+<canvas id="atmosphere"></canvas>
+</div>
+<div class="hero-content">
+<h1 id="headline">EyeGram</h1>
+<p>Telegram с режимом призрака и&nbsp;живыми профилями</p>
+<div class="actions">
+<a class="action ios" href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer" aria-description="Перейти в Telegram к разработчику"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M17.08.6c.12 1.32-.46 2.72-1.26 3.65-.82.98-2.19 1.74-3.54 1.64-.16-1.28.5-2.77 1.29-3.62C14.4 1.34 15.83.65 17.08.6Zm3.94 7.59a5.13 5.13 0 0 0-2.49 4.38c.01 3.31 2.93 4.41 2.96 4.43-.02.08-.46 1.59-1.5 3.15-.93 1.35-1.91 2.71-3.4 2.75-1.48.02-1.97-.88-3.67-.88-1.72 0-2.26.85-3.67.91-1.44.05-2.57-1.47-3.51-2.8C3.85 17.4 2.4 12.53 4.38 9.17a5.61 5.61 0 0 1 4.78-2.9c1.49-.03 2.91 1.01 3.82 1.01.92 0 2.68-1.25 4.52-1.06 1.61.09 2.85.71 3.52 1.97Z"/></svg>Скачать для iOS</a>
+<button class="action windows frost" aria-haspopup="dialog"><svg width="20" height="20" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M0 0h9.2v9.2H0zM10.8 0H20v9.2h-9.2zM0 10.8h9.2V20H0zm10.8 0H20V20h-9.2z"/></svg>Windows <span>Скоро</span></button>
+</div>
+</div>
+<div class="tools">
+<button id="sound" class="sound" aria-label="Включить звук" aria-pressed="false">
+<span class="wave frost" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+<span class="off">Звук выкл.</span><span class="on">Звук вкл.</span></button>
+<a class="scroll" href="#features" aria-label="Прокрутить к возможностям"><span></span></a>
+<div class="tones" role="group" aria-label="Цвет неба">
+<button style="--tint:#54abff" aria-label="Синее небо" aria-pressed="true" data-color="0"></button>
+<button style="--tint:#b58dff" aria-label="Фиолетовое небо" aria-pressed="false" data-color="1"></button>
+<button style="--tint:#dde5f1" aria-label="Серебристое небо" aria-pressed="false" data-color="2"></button>
+</div>
+</div>
+</section>
+<section id="features" class="eg-features" aria-labelledby="eg-feature-title">
+  <div class="eg-layout">
+    <div class="eg-info">
+      <h2 id="eg-feature-title">Возможности</h2>
+      <div class="eg-tabs" role="tablist" aria-label="Возможности EyeGram" aria-orientation="vertical">
+        <button id="eg-ghost" class="eg-tab" type="button" role="tab" aria-selected="true" aria-controls="eg-ghost-view" aria-describedby="eg-ghost-desc">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 10a7.5 7.5 0 0 1 15 0v10a.8.8 0 0 1-1.3.6l-2.6-2.1-3.1 2.3a.8.8 0 0 1-1 0l-3.1-2.3-2.6 2.1a.8.8 0 0 1-1.3-.6Z"/><path stroke-width="2.4" d="M9.6 10v1.2m4.8-1.2v1.2"/></svg>
+          <span><span class="eg-long">Режим призрака</span><span class="eg-short">Призрак</span></span>
+        </button>
+        <p id="eg-ghost-desc" class="eg-desc">Набирайте ответ в своём темпе. Собеседник не увидит, что вы печатаете или загружаете файл.</p>
+        <button id="eg-edits" class="eg-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="eg-edits-view" aria-describedby="eg-edits-desc">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.3 10a9 9 0 1 1 1.4 7.2M3.2 4.7V10h5.3M12 7.3v5l3.3 2"/></svg>
+          <span><span class="eg-long">История правок</span><span class="eg-short">Правки</span></span>
+        </button>
+        <p id="eg-edits-desc" class="eg-desc">Сравнивайте версии сообщения прямо в чате. Журнал сохраняет изменения с момента включения. Доступность зависит от сборки.</p>
+        <button id="eg-chaos" class="eg-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="eg-chaos-view" aria-describedby="eg-chaos-desc">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c1.2 6 2.7 7.5 8.5 8.8-5.8 1.2-7.3 2.7-8.5 8.7C8.7 14.5 7.3 13 1.5 11.8 7.3 10.5 8.7 9 10 3Zm9 0v4m-2-2h4m-2 11v5m-2.5-2.5h5"/></svg>
+          <span><span class="eg-long">Живые профили</span><span class="eg-short">Профили</span></span>
+        </button>
+        <p id="eg-chaos-desc" class="eg-desc">В Chaos Engine администраторы задают текст, цвет и ритм анимации. Её видят все, кто открывает профиль в EyeGram.</p>
+      </div>
+    </div>
+    <div class="eg-stage">
+      <div class="eg-phone">
+        <div class="eg-display">
+          <div class="eg-status" aria-hidden="true"><b>9:41</b><span></span>
+            <svg viewBox="0 0 68 14" fill="currentColor"><path d="M1 9h3v4H1zm5-2h3v6H6zm5-3h3v9h-3zm5-3h3v12h-3z"/><path d="M23 5q8-8 16 0l-1.9 1.9q-6.1-6-12.2 0zm3.1 3.2q5-5 9.8 0l-1.8 1.7q-3.1-3-6.2 0zm3.1 3q1.8-1.8 3.6 0L31 13Z"/><rect x="44" y="1.5" width="21" height="11" rx="3" opacity=".8" fill="none" stroke="currentColor"/><rect x="46" y="3.5" width="17" height="7" rx="1.5"/><path d="M66.5 5v4q3-2 0-4"/></svg>
+          </div>
+          <div class="eg-chat">
+            <div class="eg-contact" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M15.5 4 7 12l8.5 8"/></svg>
+              <span>Мира<small>в сети</small></span><i>М</i>
+            </div>
+            <div class="eg-conversation">
+              <div class="eg-date">Сегодня</div>
+              <div class="eg-bubble eg-right">Где встречаемся?<small>9:32 ✓✓</small></div>
+              <div class="eg-bubble">На старом пирсе<small>9:33</small></div>
+              <div class="eg-bubble eg-picture">
+                <svg viewBox="0 0 300 186" role="img" aria-label="Звёздное небо над озером в горах">
+                  <defs>
+                    <linearGradient id="eg-sky" x2="0" y2="1"><stop stop-color="#05132e"/><stop offset=".37" stop-color="#1650ac"/><stop offset=".595" stop-color="#78baf9"/><stop offset=".685" stop-color="#ffc0c1"/><stop offset=".72" stop-color="#6482b7"/><stop offset="1" stop-color="#001332"/></linearGradient>
+                    <radialGradient id="eg-river"><stop stop-color="#aadffd" stop-opacity=".85"/><stop offset="1" stop-color="#8ec2f8" stop-opacity="0"/></radialGradient>
+                    <filter id="eg-rough"><feTurbulence baseFrequency=".1 .25" numOctaves="3"/><feDisplacementMap in="SourceGraphic" scale="4" xChannelSelector="R" yChannelSelector="G"/></filter>
+                  </defs>
+                  <path fill="url(#eg-sky)" d="M0 0h300v186H0z"/>
+                  <ellipse cx="187" cy="139" rx="90" ry="33" fill="url(#eg-river)"/>
+                  <g fill="white"><path d="M179 35a14 14 0 1 0 17 17 17 17 0 1 1-17-17Z"/><path opacity=".7" d="m27 67 52-41-48 40Z"/><g class="eg-stars"></g></g>
+                  <g filter="url(#eg-rough)">
+                    <path fill="#35518a" d="M0 127V55l58 24 36 18 17-11 7 4 8-1 8 10 19 6 18 11 14-9 12-1 32-27 21 9 53-27v65Z"/>
+                    <path fill="#e1dfef" opacity=".75" d="m80 109 31-23 7 4 8-1 8 10 19 6 12 7-32-11-8-7-10 5 5-6-8-4-9 14 3-9zm130-12 19-18 17 8-14-2-2 7-2-8z"/>
+                    <path fill="#173465" d="M0 56 70 95l34 11 17-3 40 19 21 5H0zm300 22-50 13-38 27-29 9h117Z"/>
+                    <path fill="#061127" d="m0 72 46 23 25 15 54 15 22 4H0zm300 9-49 26-9 2-17 13-26 7h101Z"/>
+                    <path fill="#030916" opacity=".8" d="M0 129h130L0 164Zm300 0h-98l98 25Z"/>
+                  </g>
+                  <g stroke="#c1dfff" opacity=".4"><path d="M135 135h70m-33 4h15m-27 3h43m-76 6h84m-32 6h32m-63 7h12"/></g>
+                  <path fill="#030714" d="m127 186 30-39h21l33 39Zm19-36v-14h3v14zm38 0v-14h3v14zm-55 24v-17h4v17zm74 0v-17h4v17Z"/>
+                </svg>
+                <span>Как в прошлый раз<small>9:34</small></span>
+              </div>
+            </div>
+            <div id="eg-ghost-view" role="tabpanel" aria-labelledby="eg-ghost" class="eg-scene">
+              <div class="eg-bubble eg-arrival">Захватишь штатив?<small>9:40</small></div>
+              <div class="eg-hint">
+                <svg viewBox="0 0 24 24"><path d="M4.5 10a7.5 7.5 0 0 1 15 0v10a.8.8 0 0 1-1.3.6l-2.6-2.1-3.1 2.3a.8.8 0 0 1-1 0l-3.1-2.3-2.6 2.1a.8.8 0 0 1-1.3-.6Z"/><path d="M9.6 10v1.2m4.8-1.2v1.2"/></svg>
+                Режим призрака
+              </div>
+              <div class="eg-input"><svg viewBox="0 0 24 24"><path d="m8 13 8-8a4 4 0 0 1 6 6L11 21a6 6 0 0 1-8-9L14 2m4 6L9 17a2 2 0 0 1-3-3l8-8"/></svg><span><b>Уже в рюкзаке</b></span><i><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></i></div>
+            </div>
+            <div id="eg-edits-view" role="tabpanel" aria-labelledby="eg-edits" class="eg-scene" hidden>
+              <div class="eg-shade"></div>
+              <div class="eg-log">
+                <b>История правок</b>
+                <div><small>Сейчас · 9:33</small>На старом пирсе</div>
+                <div><small>9:32</small>У входа в парк</div>
+                <div><small>Исходное сообщение · 9:32</small>У маяка</div>
+              </div>
+            </div>
+          </div>
+          <div id="eg-chaos-view" role="tabpanel" aria-labelledby="eg-chaos" class="eg-scene" hidden>
+            <div class="eg-live">
+              <span class="eg-flash" aria-hidden="true">CHAOS</span>
+              <img src="assets/gift-11.png" loading="lazy" alt="" width="216" height="216">
+              <b>Mira</b><small>в сети</small>
+              <div class="eg-profile-icons" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 4 2.5L3 22Z"/></svg>
+                <svg viewBox="0 0 24 24"><path d="M6 3H4c-2 0-2 5 0 9s6 8 11 9c5 1 6-1 6-2v-3l-5-2-2 2-6-6 2-2-2-5Z"/></svg>
+                <svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="4"/><path d="m16 10 6-4v12l-6-4"/></svg>
+              </div>
+            </div>
+            <div class="eg-profile-detail"><small>Имя пользователя</small>@mira</div>
+            <div class="eg-profile-detail"><small>О себе</small>Фотографирую звёзды</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="gifts" class="gifts" aria-labelledby="gift-head">
+<div class="gift-intro">
+<h2 id="gift-head">Подарки EyeGram</h2>
+<p>Соберите коллекцию и закрепите любимые подарки в&nbsp;профиле. Их увидят другие пользователи EyeGram.</p>
+<div class="edition frost" role="group" aria-label="Оформление подарка"><button aria-pressed="true">Noir</button><button aria-pressed="false">Imperial</button></div>
+</div>
+<div class="carousel" role="group" aria-roledescription="карусель" tabindex="0" aria-label="Примеры подарков">
+<div class="orbit"></div>
+</div>
+<div class="captions" aria-live="polite"><strong></strong><span></span></div>
+<div class="dots" aria-label="Выбрать подарок" role="group"></div>
+</section>
+<section id="faq" aria-labelledby="faq-title">
+<div><h2 id="faq-title">Вопросы</h2><a class="contact frost" href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.8 3.4c.56.38.52 1.17.34 2.3l-2.8 14.14c-.26 1.31-1.1 1.58-2.19.93L10.51 16c-.8-.59-.83-1.02-.17-1.66l7.06-6.46c.44-.43.13-.8-.45-.43L7.89 13.2c-.71.44-1.3.48-2.08.26L1.7 12.2c-1.22-.39-1.12-1.24.29-1.81L19.8 3.52c.77-.3 1.59-.39 2-.12Z"/></svg><span>Разработчик</span></a></div>
+<div class="answers">
+<details open><summary>Как установить EyeGram на iPhone?</summary><p>Нажмите «Скачать для iOS». Откроется чат с <a href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer">@athihuedox</a> в Telegram. Напишите разработчику, чтобы получить актуальную сборку и инструкцию по установке.</p></details>
+<details><summary>Нужен ли отдельный аккаунт?</summary><p>Войдите в EyeGram со своим номером Telegram. Ваши облачные чаты и контакты появятся после входа.</p></details>
+<details><summary>Кто видит подарки и эффекты профиля?</summary><p>Их видят пользователи EyeGram. Коллекции EyeGram доступны внутри клиента и хранятся отдельно от подарков Telegram. Настраивать эффекты Chaos Engine могут администраторы EyeGram.</p></details>
+<details><summary>Когда выйдет версия для Windows?</summary><p>Сейчас идёт сборка приложения для Windows 10 и 11. Дату выхода пока не объявили. Когда версия будет готова, на сайте появится ссылка для скачивания.</p></details>
+</div>
+</section>
+</main>
+<footer><div><a class="wordmark" href="#overview" aria-label="EyeGram, на главную"><img src="assets/eye.svg" width="44" height="32" alt="">EyeGram</a><span>Независимый клиент Telegram</span><a class="action ios" href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer" aria-description="Перейти в Telegram к разработчику"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M17.08.6c.12 1.32-.46 2.72-1.26 3.65-.82.98-2.19 1.74-3.54 1.64-.16-1.28.5-2.77 1.29-3.62C14.4 1.34 15.83.65 17.08.6Zm3.94 7.59a5.13 5.13 0 0 0-2.49 4.38c.01 3.31 2.93 4.41 2.96 4.43-.02.08-.46 1.59-1.5 3.15-.93 1.35-1.91 2.71-3.4 2.75-1.48.02-1.97-.88-3.67-.88-1.72 0-2.26.85-3.67.91-1.44.05-2.57-1.47-3.51-2.8C3.85 17.4 2.4 12.53 4.38 9.17a5.61 5.61 0 0 1 4.78-2.9c1.49-.03 2.91 1.01 3.82 1.01.92 0 2.68-1.25 4.52-1.06 1.61.09 2.85.71 3.52 1.97Z"/></svg>Скачать для iOS</a></div></footer>
+<dialog id="pc" aria-labelledby="pc-head">
+<button class="close frost" aria-label="Закрыть"><svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8"><path d="M4 4L16 16M4 16L16 4"/></svg></button>
+<svg class="pane" width="46" height="46" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M0 0h9.2v9.2H0zM10.8 0H20v9.2h-9.2zM0 10.8h9.2V20H0zm10.8 0H20V20h-9.2z"/></svg>
+<h2 id="pc-head">EyeGram для Windows</h2><p>Собираем первую версию для Windows&nbsp;10 и&nbsp;11. Ссылка на скачивание появится здесь после релиза.</p>
+<a class="contact frost" href="https://t.me/athihuedox" target="_blank" rel="noopener noreferrer"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.8 3.4c.56.38.52 1.17.34 2.3l-2.8 14.14c-.26 1.31-1.1 1.58-2.19.93L10.51 16c-.8-.59-.83-1.02-.17-1.66l7.06-6.46c.44-.43.13-.8-.45-.43L7.89 13.2c-.71.44-1.3.48-2.08.26L1.7 12.2c-1.22-.39-1.12-1.24.29-1.81L19.8 3.52c.77-.3 1.59-.39 2-.12Z"/></svg><span>Разработчик</span></a>
+</dialog>
+</body></html>
