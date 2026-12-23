@@ -59,6 +59,9 @@ jobs:
           git apply --binary ../EyeGram-Windows.patch
           test -s Telegram/SourceFiles/eyegram/desktop.cpp
           grep -qi eyegram Telegram/CMakeLists.txt
+          # Limit MSVC within each project as well as MSBuild project concurrency.
+          sed -i "s|/MP |/MP2 |" cmake/options_win.cmake
+          grep -F "/MP2 " cmake/options_win.cmake
           mkdir -p ../Libraries/win64 ../ThirdParty
           sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
       - name: Restore pruned dependencies
@@ -99,7 +102,7 @@ jobs:
           call Telegram\configure.bat x64 -D CMAKE_CONFIGURATION_TYPES=Debug -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D TDESKTOP_API_TEST=ON -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON || exit /b 1
           cd /d "%GITHUB_WORKSPACE%\windows\tdesktop"
           python .agents\skills\process-inbox\scripts\workspace.py build-wait || exit /b 1
-          cmake --build out --config Debug --target Telegram --parallel 2 || exit /b 1
+          cmake --build out --config Debug --target Telegram --parallel 1 || exit /b 1
       - name: Verify executable and save checksum
         shell: pwsh
         run: |
